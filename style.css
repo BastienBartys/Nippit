@@ -221,3 +221,6 @@ pre.log { margin: 10px 0 0; max-height: 220px; overflow: auto; background: var(-
   .grab .check { display: none }
 }
 @media (prefers-reduced-motion: reduce) { .status .dot, .meter.indef i { animation: none } .meter i { transition: none } }
+.spin { animation: spin 0.9s linear infinite }
+@keyframes spin { to { transform: rotate(360deg) } }
+@media (prefers-reduced-motion: reduce) { .spin { animation: none } }

@@ -9,7 +9,7 @@ Nippit is a Claude artifact you install as a desktop app from the Claude desktop
 ## What it does
 
 - **Download**: paste a YouTube link (a song or a whole playlist), drag one onto the window, or copy a link anywhere and press `Alt+Shift+Y`. M4A keeps YouTube's original audio without re-encoding; Opus is smaller; MP3 plays everywhere. Cover art is cropped square, and "Artist - Title" video names become real tags.
-- **Library**: everything in your music folder (default `~/Music/Nippit`). Drop audio files on the window to import them. Search by name, genre or mood, or type a tempo range like `120-130`.
+- **Library**: everything in your music folder (default `~/Music/Nippit`) and your downloads folder, which you can choose in Settings. **Refresh** picks up songs added or removed outside Nippit, and the library also refreshes when you come back to the window. Drop audio files on the window to import them. Search by name, genre or mood, or type a tempo range like `120-130`.
 - **Tempo**: BPM is measured from the audio for every song. You can halve, double, tap it in, or measure again. Half and double time can sort together (70 next to 140), marked ½×.
 - **Trim**: a waveform with draggable start and end. "Find the music" skips silence and noise at both ends. Cuts without fades copy the audio untouched; fades re-encode at high quality. The original is kept until you remove it.
 - **Tags**: edit title, artist, album, year, genre, style and mood, and optionally rename the file to "Artist - Title". "Tag with AI" sends song names and existing tags (never audio) to Claude and shows every change for review before writing.
@@ -19,7 +19,7 @@ Nippit is a Claude artifact you install as a desktop app from the Claude desktop
 
 ```
 ~/Music/Nippit/
-  YouTube/      downloads
+  YouTube/      downloads (default; choose another folder in Settings)
   Imported/     files you dropped in
   Playlists/    exported .m3u8 files
   .nippit/      library.json, playlists.json, originals/ (untrimmed backups)

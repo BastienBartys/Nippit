@@ -20,7 +20,7 @@ const ICON = {
 };
 
 const S = {
-  config: { musicDir: '', format: 'm4a', wholePlaylist: false, fold: true, quickAdd: false },
+  config: { musicDir: '', downloadDir: '', format: 'm4a', wholePlaylist: false, fold: true, quickAdd: false },
   tracks: new Map(),
   playlists: [],
   view: 'library',
@@ -116,8 +116,16 @@ async function start() {
 const fs = () => desktop.fs;
 const configPath = () => `${engine.env.home}/.nippit/config.json`;
 const metaPath = (name) => `${S.config.musicDir}/.nippit/${name}`;
-const abs = (id) => `${S.config.musicDir}/${id}`;
-const backupPath = (id) => metaPath(`originals/${id}`);
+// Songs inside the music folder are keyed by their relative path; songs in a downloads
+// folder outside it are keyed by their absolute path.
+const isAbs = (id) => /^([A-Za-z]:)?\//.test(id);
+const abs = (id) => (isAbs(id) ? id : `${S.config.musicDir}/${id}`);
+const inside = (path, dir) => path.toLowerCase().startsWith(`${dir.toLowerCase()}/`);
+const idFor = (path) => (inside(path, S.config.musicDir) ? path.slice(S.config.musicDir.length + 1) : path);
+const downloadDir = () => S.config.downloadDir || `${S.config.musicDir}/YouTube`;
+const roots = () => [S.config.musicDir, ...(inside(downloadDir(), S.config.musicDir) ? [] : [downloadDir()])];
+const backupPath = (id) => metaPath(`originals/${isAbs(id) ? `elsewhere/${id.replace(/^([A-Za-z]):/, '$1').replace(/^\//, '')}` : id}`);
+const shown = (path) => engine.native(path);
 
 async function loadConfig() {
   try { Object.assign(S.config, JSON.parse(await fs().readFile(configPath(), 'utf8'))); } catch {}
@@ -154,15 +162,20 @@ function persist() {
 
 // ------------------------------------------------------------------ library
 
-async function scan() {
-  if (S.scanning || !engine.tools.ffprobe) return;
-  S.scanning = true; schedule();
+let lastScan = 0;
+async function scan({ manual = false } = {}) {
+  if (S.scanning || !engine.tools.ffprobe) {
+    if (manual && !engine.tools.ffprobe) toast('Nippit needs ffmpeg to read your songs. Set it up in Settings.');
+    return;
+  }
+  S.scanning = true; lastScan = Date.now(); schedule();
+  const before = S.tracks.size;
   try {
-    const files = await engine.walk(S.config.musicDir, 5);
+    const files = (await Promise.all(roots().map((r) => engine.walk(r, 5)))).flat();
     const seen = new Set();
     const todo = [];
     for (const f of files) {
-      const id = f.path.slice(S.config.musicDir.length + 1);
+      const id = idFor(f.path);
       seen.add(id);
       const t = S.tracks.get(id);
       if (!t || t.unreadable || t.mtime !== f.mtimeMs || t.size !== f.size) todo.push({ id, stat: f });
@@ -173,6 +186,7 @@ async function scan() {
   S.scanning = false;
   persist();
   render();
+  if (manual) { const d = S.tracks.size - before; toast(d > 0 ? `Found ${plural(d, 'new song')}` : d < 0 ? `${plural(-d, 'song')} no longer in the folder` : 'Your library is up to date'); }
   queueAnalysis([...S.tracks.values()].filter((t) => t.bpm == null && !t.bpmFailed).map((t) => t.id));
 }
 
@@ -337,7 +351,7 @@ async function runJobs() {
   jobRunning = true;
   job.status = 'downloading';
   schedule();
-  const outDir = `${S.config.musicDir}/YouTube`;
+  const outDir = downloadDir();
   await fs().mkdir(outDir, { recursive: true }).catch(() => {});
   const task = engine.download(job.url, { format: job.format, playlist: job.whole, outDir }, {
     progress: (pct, title) => { job.pct = pct; job.phase = ''; if (title && title !== 'NA') job.title = title; schedule(); },
@@ -364,8 +378,7 @@ async function runJobs() {
 
 async function afterDownload(path) {
   path = slash(path);
-  if (!path.startsWith(`${S.config.musicDir}/`)) return;
-  const id = path.slice(S.config.musicDir.length + 1);
+  const id = idFor(path);
   try {
     const t = await indexFile(id, null, { source: 'youtube' });
     const title = cleanTitle(t.title), artist = cleanArtist(t.artist);
@@ -717,7 +730,7 @@ async function exportPlaylist(p) {
     for (const id of p.items) {
       const t = S.tracks.get(id);
       if (!t) continue;
-      lines.push(`#EXTINF:${Math.round(t.duration || 0)},${t.artist ? `${t.artist} - ` : ''}${t.title}`, engine.native(`../${id}`));
+      lines.push(`#EXTINF:${Math.round(t.duration || 0)},${t.artist ? `${t.artist} - ` : ''}${t.title}`, engine.native(isAbs(id) ? id : `../${id}`));
     }
     const file = `${dir}/${safeName(p.name) || 'Playlist'}.m3u8`;
     await fs().writeFile(file, `${lines.join('\n')}\n`);
@@ -833,8 +846,7 @@ function renderTracks(pl) {
       : `<button class="btn" data-act="pl-bpm">Order by tempo</button><button class="btn primary" data-act="pl-export" ${pl.items.length ? '' : 'disabled'}>Export .m3u8</button><button class="btn ghost" data-act="pl-delete">Delete</button>`;
   } else {
     actions = `<button class="btn" data-act="add-files">Add files</button>
-      ${sample ? `<button class="btn" data-act="ai-untagged" ${untagged.length ? '' : 'disabled'}>Tag with AI${untagged.length ? ` · ${untagged.length} untagged` : ''}</button>` : ''}
-      <button class="btn ghost" data-act="rescan" ${S.scanning ? 'disabled' : ''}>Rescan folder</button>`;
+      ${sample ? `<button class="btn" data-act="ai-untagged" ${untagged.length ? '' : 'disabled'}>Tag with AI${untagged.length ? ` · ${untagged.length} untagged` : ''}</button>` : ''}`;
   }
 
   const title = pl
@@ -845,7 +857,7 @@ function renderTracks(pl) {
 
   let body;
   if (!S.tracks.size) {
-    body = `<div class="empty"><h2>${S.scanning ? 'Reading your folder…' : 'Nothing here yet'}</h2><p>Paste a YouTube link above, drag one onto this window, or drop audio files here. Songs are saved in <b>${esc(S.config.musicDir)}</b>.</p><button class="btn" data-act="add-files">Add files</button></div>`;
+    body = `<div class="empty"><h2>${S.scanning ? 'Reading your folder…' : 'Nothing here yet'}</h2><p>Paste a YouTube link above, drag one onto this window, or drop audio files here. Downloads are saved in <b>${esc(shown(downloadDir()))}</b>.</p><button class="btn" data-act="add-files">Add files</button></div>`;
   } else if (pl && !pl.items.length) {
     body = '<div class="empty"><h2>An empty playlist</h2><p>Go to your library, select songs, and choose “Add to playlist”.</p><button class="btn" data-view="library">Open library</button></div>';
   } else if (!list.length) {
@@ -856,6 +868,7 @@ function renderTracks(pl) {
     <div class="bar">
       ${title}
       <input id="search" class="search" type="search" placeholder="Search, or a tempo like 120-130" value="${esc(S.query)}" aria-label="Search">
+      <button class="btn" data-act="rescan" ${S.scanning ? 'disabled' : ''} title="Look for new, changed or removed songs in your folders"><svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true" class="${S.scanning ? 'spin' : ''}"><path d="M13.5 8a5.5 5.5 0 1 1-1.6-3.9M13.5 2.5v3h-3" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>${S.scanning ? 'Refreshing…' : 'Refresh'}</button>
       <div class="actions">${actions}</div>
     </div>
     ${sub}
@@ -943,16 +956,27 @@ function toolsCard() {
 }
 
 function renderSettings() {
-  const dir = S.dirDraft ?? S.config.musicDir;
+  const dir = S.dirDraft ?? shown(S.config.musicDir);
+  const dl = downloadDir();
+  const dlCustom = !!S.config.downloadDir;
   return `
     <div class="bar"><h1>Settings</h1></div>
     <div class="scroll-y"><div class="list">
       <div class="card set">
         <h3>Music folder</h3>
-        <p>Downloads go to <b>YouTube</b>, dropped files to <b>Imported</b>, exported playlists to <b>Playlists</b>. Nippit keeps its index in a hidden <b>.nippit</b> folder inside, so it moves with your music.</p>
+        <p>Your library: every song in this folder and its subfolders. Dropped files go to <b>Imported</b>, exported playlists to <b>Playlists</b>. Nippit keeps its index in a hidden <b>.nippit</b> folder inside, so it moves with your music.</p>
         <div class="line"><input id="set-dir" type="text" value="${esc(dir)}" spellcheck="false" aria-label="Music folder">
-          <button class="btn" data-act="dir-save" ${dir === S.config.musicDir ? 'disabled' : ''}>Use this folder</button>
+          <button class="btn" data-act="dir-pick" ${S.picking ? 'disabled' : ''}>Choose…</button>
+          <button class="btn" data-act="dir-save" ${dir === shown(S.config.musicDir) ? 'disabled' : ''}>Use typed path</button>
           <button class="btn ghost" data-act="dir-open">Open</button></div>
+      </div>
+      <div class="card set">
+        <h3>Downloads folder</h3>
+        <p>Where new YouTube downloads are saved. ${inside(dl, S.config.musicDir) ? 'It’s inside your music folder, so they appear in your library.' : 'It’s outside your music folder, so Nippit adds it to your library too.'} Changing it doesn’t move songs you already have.${dlCustom && !inside(dl, S.config.musicDir) ? ' If you switch away from this folder, its songs leave the library, but the files stay where they are.' : ''}</p>
+        <div class="line"><input type="text" value="${esc(shown(dl))}" readonly aria-label="Downloads folder">
+          <button class="btn primary" data-act="dl-pick" ${S.picking ? 'disabled' : ''}>Choose…</button>
+          ${dlCustom ? '<button class="btn" data-act="dl-reset">Use default</button>' : ''}
+          <button class="btn ghost" data-act="dl-open">Open</button></div>
       </div>
       ${toolsCard()}
       <div class="card set">
@@ -1115,6 +1139,8 @@ function bindUI() {
     if (isYouTube(text)) { enqueue(text); toast('Downloading. Follow it in Downloads.'); }
   });
   window.addEventListener('resize', () => drawWave());
+  // coming back to Nippit: pick up anything added or removed in the folders meanwhile
+  window.addEventListener('focus', () => { if (Date.now() - lastScan > 15000) scan(); });
 }
 
 function onClick(e) {
@@ -1135,7 +1161,7 @@ function onClick(e) {
     case 'sel-clear': S.selected.clear(); return render();
     case 'play': return togglePlay(id);
     case 'add-files': return $('#filepick').click();
-    case 'rescan': return scan();
+    case 'rescan': return scan({ manual: true });
     case 'ai-sel': return aiTag([...S.selected]);
     case 'ai-untagged': return aiTag([...S.tracks.values()].filter((x) => !x.genre || !x.artist).map((x) => x.id));
     case 'ai-one': return aiTag([D.id]);
@@ -1160,7 +1186,11 @@ function onClick(e) {
     case 'quick-on': return enableQuickAdd(true);
     case 'quick-off': return disableQuickAdd();
     case 'dir-save': return changeFolder();
+    case 'dir-pick': return pickFolder(S.config.musicDir, (p) => { S.dirDraft = p; changeFolder(); });
     case 'dir-open': return engine.openPath(S.config.musicDir).catch((err) => toast(err.message));
+    case 'dl-pick': return pickFolder(downloadDir(), setDownloadDir);
+    case 'dl-reset': return setDownloadDir('');
+    case 'dl-open': return fs().mkdir(downloadDir(), { recursive: true }).then(() => engine.openPath(downloadDir())).catch((err) => toast(err.message));
     case 'detail-close': return closeDetail();
     case 'reveal': return engine.showInFolder(abs(D.id)).catch((err) => toast(err.message));
     case 'bpm-half': return setBpm(t, t.bpm / 2, 'manual');
@@ -1251,6 +1281,27 @@ async function trashSelected() {
   S.confirmTrash = false;
   persist();
   toast(`Moved ${plural(n, 'file')} to the trash`);
+  render();
+}
+
+async function pickFolder(start, then) {
+  S.picking = true; render();
+  try {
+    const p = await engine.pickFolder(start);
+    if (p) await then(p);
+  } catch (e) { toast(`Couldn’t open the folder chooser: ${e.message}`); }
+  S.picking = false; render();
+}
+
+async function setDownloadDir(path) {
+  const dir = path && path !== `${S.config.musicDir}/YouTube` ? path : '';
+  try {
+    await fs().mkdir(dir || `${S.config.musicDir}/YouTube`, { recursive: true });
+    S.config.downloadDir = dir;
+    await saveConfig();
+    toast(`New downloads go to ${shown(downloadDir())}`);
+    scan();
+  } catch (e) { toast(`Can’t use that folder: ${e.message}`); }
   render();
 }
 

@@ -337,8 +337,37 @@ export function createEngine(desktop) {
     return (r.stdout || '').trim();
   }
 
+  /** Opens the system's folder chooser. Resolves the chosen folder, or null if cancelled. */
+  async function pickFolder(start = '') {
+    let r;
+    if (win()) {
+      const q = (s) => `'${String(s).replace(/'/g, "''")}'`;
+      const script = [
+        '[Console]::OutputEncoding = [Text.Encoding]::UTF8', // keep ⧸, accents, Hangul intact
+        'Add-Type -AssemblyName System.Windows.Forms',
+        '$owner = New-Object System.Windows.Forms.Form -Property @{ TopMost = $true; ShowInTaskbar = $false }',
+        '$d = New-Object System.Windows.Forms.FolderBrowserDialog',
+        `$d.Description = ${q('Choose a folder for Nippit')}`,
+        '$d.ShowNewFolderButton = $true',
+        `$d.SelectedPath = ${q(native(start))}`,
+        "if ($d.ShowDialog($owner) -eq 'OK') { $d.SelectedPath }",
+      ].join('; ');
+      // -EncodedCommand takes UTF-16LE base64, which avoids every quoting problem
+      let bin = '';
+      for (let i = 0; i < script.length; i++) { const c = script.charCodeAt(i); bin += String.fromCharCode(c & 255, c >> 8); }
+      r = await run('powershell', ['-NoProfile', '-STA', '-EncodedCommand', btoa(bin)]);
+    } else if (env.platform === 'darwin') {
+      const from = start && (await fs.exists(start)) ? ` default location (POSIX file "${start.replace(/"/g, '\\"')}")` : '';
+      r = await run('osascript', ['-e', `POSIX path of (choose folder with prompt "Choose a folder for Nippit"${from})`]);
+    } else {
+      r = await run('zenity', ['--file-selection', '--directory', '--title=Choose a folder for Nippit', ...(start ? [`--filename=${start}/`] : [])]);
+    }
+    const picked = (r.stdout || '').trim().split(/\r?\n/).pop();
+    return r.code === 0 && picked ? expand(picked) : null;
+  }
+
   return {
-    env, tools, init, expand, native, run, detect, ready, install, updateYtdlp,
+    env, tools, init, expand, native, run, detect, ready, install, updateYtdlp, pickFolder,
     download, probe, writeTags, trim, decodePCM, extractCover, walk, readClipboard,
     stat: (p) => fs.stat(p),
     showInFolder: (p) => shell.showItemInFolder(native(p)),
