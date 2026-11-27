@@ -1,0 +1,57 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Nippit</title>
+<script type="application/json" id="claude-artifacts-manifest">{"permissions": ["full-access", "shortcuts", "notifications"]}</script>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Geist:wght@400;500;600&family=Instrument+Serif:ital@0;1&display=swap">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+
+<!-- Shown until Nippit runs as an installed desktop app with access granted -->
+<div id="gate" class="gate">
+  <div class="gate-card">
+    <svg class="gate-mark" viewBox="0 0 120 40" aria-hidden="true"><path d="M2 24h34l7-15 9 27 8-21 5 9h53" fill="none" stroke="currentColor" stroke-width="3" stroke-linejoin="round" stroke-linecap="round"/><circle cx="111" cy="24" r="4" fill="var(--red)"/></svg>
+    <h1>Nippit</h1>
+    <p class="lede">Your music, cut clean. Download songs and playlists from YouTube, trim the intros, fix the tags, and line up playlists by tempo.</p>
+    <p id="gate-text" class="gate-text">Starting…</p>
+    <div class="gate-actions"><button id="gate-btn" class="btn primary big" hidden></button></div>
+    <p id="gate-note" class="muted small"></p>
+  </div>
+</div>
+
+<div id="app" class="app" hidden>
+  <header class="top">
+    <div class="brand">
+      <svg viewBox="0 0 120 40" aria-hidden="true"><path d="M2 24h34l7-15 9 27 8-21 5 9h53" fill="none" stroke="currentColor" stroke-width="4" stroke-linejoin="round" stroke-linecap="round"/><circle cx="111" cy="24" r="5" fill="var(--red)"/></svg>
+      <span>Nippit</span>
+    </div>
+    <form id="grab" class="grab" autocomplete="off">
+      <input id="url" type="text" placeholder="Paste a YouTube link, a song or a playlist" spellcheck="false" aria-label="YouTube link">
+      <label class="check" title="When the link is part of a playlist, download every song in it"><input id="whole" type="checkbox"> Whole playlist</label>
+      <select id="fmt" aria-label="Format">
+        <option value="m4a">M4A · original quality</option>
+        <option value="opus">Opus · original, smallest</option>
+        <option value="mp3">MP3 · plays everywhere</option>
+      </select>
+      <button class="btn primary" type="submit">Download</button>
+    </form>
+  </header>
+  <nav id="side" class="side" aria-label="Sections"></nav>
+  <main id="main" class="main"></main>
+  <aside id="detail" class="detail" hidden></aside>
+</div>
+
+<div id="veil" class="veil" hidden><div>Drop songs or a YouTube link</div></div>
+<div id="modal" class="modal" hidden></div>
+<div id="toast" class="toast" role="status" hidden></div>
+<audio id="audio" preload="none"></audio>
+<input id="filepick" type="file" multiple accept=".mp3,.m4a,.opus,.ogg,.flac,.wav,.webm,.aac,audio/*" hidden>
+
+<script type="module" src="src/main.js"></script>
+</body>
+</html>

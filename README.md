@@ -1,0 +1,47 @@
+# Nippit
+
+A personal music library app: download songs and playlists from YouTube, trim intros and outros, fix tags (by hand or with Claude), measure every song's tempo, and build playlists ordered by BPM.
+
+Nippit is a Claude artifact you install as a desktop app from the Claude desktop app. It runs [yt-dlp](https://github.com/yt-dlp/yt-dlp) and [ffmpeg](https://ffmpeg.org) on your computer. There's no server and no build step.
+
+**App:** https://claude.ai/artifact/Qi8hpZEU5fzVnQRjNU4z24
+
+## What it does
+
+- **Download**: paste a YouTube link (a song or a whole playlist), drag one onto the window, or copy a link anywhere and press `Alt+Shift+Y`. M4A keeps YouTube's original audio without re-encoding; Opus is smaller; MP3 plays everywhere. Cover art is cropped square, and "Artist - Title" video names become real tags.
+- **Library**: everything in your music folder (default `~/Music/Nippit`). Drop audio files on the window to import them. Search by name, genre or mood, or type a tempo range like `120-130`.
+- **Tempo**: BPM is measured from the audio for every song. You can halve, double, tap it in, or measure again. Half and double time can sort together (70 next to 140), marked ½×.
+- **Trim**: a waveform with draggable start and end. "Find the music" skips silence and noise at both ends. Cuts without fades copy the audio untouched; fades re-encode at high quality. The original is kept until you remove it.
+- **Tags**: edit title, artist, album, year, genre, style and mood, and optionally rename the file to "Artist - Title". "Tag with AI" sends song names and existing tags (never audio) to Claude and shows every change for review before writing.
+- **Playlists**: what you see is the order. Sort by any column, or "Order by tempo", then export an `.m3u8` that any player opens.
+
+## Folder layout
+
+```
+~/Music/Nippit/
+  YouTube/      downloads
+  Imported/     files you dropped in
+  Playlists/    exported .m3u8 files
+  .nippit/      library.json, playlists.json, originals/ (untrimmed backups)
+```
+
+The index is plain JSON inside your music folder, so it moves with your music. Settings live in `~/.nippit/config.json`.
+
+## Code
+
+| File | What it does |
+| --- | --- |
+| `index.html` | Page shell and the permissions manifest (`full-access`, `shortcuts`, `notifications`) |
+| `style.css` | All styles, light and dark |
+| `src/main.js` | Interface and state: library, detail panel, downloads, playlists, settings, AI review |
+| `src/engine.js` | Finds, installs and runs yt-dlp, ffmpeg and ffprobe; reads and writes files |
+| `src/bpm.js` | Tempo estimation (onset envelope → autocorrelation → comb filter), waveform peaks, trim suggestions |
+| `src/ai.js` | The prompt and parsing for tagging with Claude |
+
+The artifact declares two capabilities: `desktop` (files, processes, global shortcut, notifications) and `sample` (asks Claude). It calls `window.claude.use(...)` for each. Outside the installed app, the page shows an install button instead.
+
+## Notes
+
+- First launch: if yt-dlp or ffmpeg is missing, **Settings → Install missing tools** runs `winget` (Windows) or `brew` (macOS). yt-dlp updates itself every time Nippit opens, because YouTube changes often break older versions.
+- BPM and mood are written into MP3, FLAC and Opus tags. M4A has no standard place for them that ffmpeg can write, so for M4A files they live in Nippit's index.
+- Downloading from YouTube goes against YouTube's terms of service. This is a personal tool for your own listening.

@@ -1,0 +1,1309 @@
+// main.js — Nippit's interface: library, track detail (tags, tempo, trim), downloads,
+// playlists and settings. State lives in `S`; render() redraws from it.
+// Your library index is plain JSON inside your music folder (.nippit/), so it travels with it.
+
+import { createEngine, AUDIO_EXT, extOf, baseName, dirName, stem, slash, safeName, cleanTitle, cleanArtist } from './engine.js';
+import { estimateTempo, waveformPeaks, suggestTrim, foldTempo } from './bpm.js';
+import { suggestTags, AI_FIELDS } from './ai.js';
+
+const $ = (s, r = document) => r.querySelector(s);
+const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
+const clock = (s) => { s = Math.max(0, +s || 0); const m = Math.floor(s / 60); return `${m}:${String(Math.floor(s - m * 60)).padStart(2, '0')}`; };
+const clockTenth = (s) => `${clock(s)}.${Math.floor(((+s || 0) % 1) * 10)}`;
+const plural = (n, w) => `${n} ${w}${n === 1 ? '' : 's'}`;
+const isYouTube = (t) => /^(https?:\/\/)?((www|m|music)\.)?(youtube\.com|youtu\.be)\/\S+/i.test(String(t || '').trim());
+const QUICK_KEY = 'Alt+Shift+Y';
+const LABEL = { title: 'Title', artist: 'Artist', album: 'Album', year: 'Year', genre: 'Genre', style: 'Style', mood: 'Mood' };
+const ICON = {
+  play: '<svg viewBox="0 0 10 10"><path d="M2 1l7 4-7 4z"/></svg>',
+  pause: '<svg viewBox="0 0 10 10"><path d="M2 1h2v8H2zM6 1h2v8H6z"/></svg>',
+};
+
+const S = {
+  config: { musicDir: '', format: 'm4a', wholePlaylist: false, fold: true, quickAdd: false },
+  tracks: new Map(),
+  playlists: [],
+  view: 'library',
+  query: '',
+  sort: { key: 'added', dir: -1 },
+  selected: new Set(),
+  lastClicked: null,
+  visible: [],
+  jobs: [],
+  analyzing: new Set(),
+  scanning: false,
+  toolsBusy: false,
+  toolLog: [],
+  quickAddOn: false,
+  confirmTrash: false,
+  confirmDelete: false,
+  modal: null,
+  playing: null,
+  dirDraft: null,
+};
+let desktop, engine, sample = null;
+let D = null; // the open track's detail state
+
+// ------------------------------------------------------------------ start
+
+boot();
+
+async function boot() {
+  let d = null;
+  try { d = await window.claude?.use?.('desktop'); } catch {}
+  desktop = d;
+  if (!d?.fs) return gateInstall(d);
+  d.app.dock.setIcon(drawIcon()).catch(() => {});
+  d.window.setOptions({ titleBarStyle: 'hiddenInset', dragHeight: 56, minWidth: 900, minHeight: 600 }).catch(() => {});
+  const platform = await d.os.platform().catch(() => '');
+  document.body.classList.toggle('mac', platform === 'darwin');
+  const st = await d.permissions.state('full-access').catch(() => 'unavailable');
+  if (st === 'granted') return start();
+  gateAccess(st);
+}
+
+function gate(text, button, onClick, note = '') {
+  $('#gate').hidden = false;
+  $('#app').hidden = true;
+  $('#gate-text').textContent = text;
+  $('#gate-note').textContent = note;
+  const b = $('#gate-btn');
+  b.hidden = !button;
+  b.textContent = button || '';
+  b.onclick = onClick || null;
+}
+
+async function gateInstall(d) {
+  const state = await d?.install?.state().catch(() => 'unavailable');
+  if (state === 'available') {
+    gate('Nippit runs as a desktop app so it can use yt-dlp and ffmpeg on your computer.', 'Install Nippit', async () => {
+      const r = await d.install.request().catch(() => 'failed');
+      if (r === 'installed') $('#gate-note').textContent = 'Installed. Open Nippit from your apps.';
+    });
+  } else if (state === 'installed') {
+    gate('Nippit is installed on this computer. Open it from your apps.', '');
+  } else {
+    gate('Nippit runs as a desktop app. Open this page in the Claude desktop app and choose “Install as app”.', '');
+  }
+}
+
+function gateAccess(st) {
+  const ask = async () => {
+    const r = await desktop.permissions.request(['full-access']).catch(() => null);
+    if (r?.['full-access'] === 'granted') start(); else gateAccess(r?.['full-access'] || 'unavailable');
+  };
+  if (st === 'denied') gate('Nippit was not allowed to use your computer, so it can’t save music or run yt-dlp.', 'Open permissions', () => desktop.permissions.manage().then(boot).catch(() => {}));
+  else if (st === 'unavailable') gate('Access isn’t available right now. If Claude is still signing in, try again in a moment.', 'Try again', boot);
+  else gate('Nippit needs access to your computer to save music in your folder and run yt-dlp and ffmpeg.', 'Allow access', ask, 'Nothing leaves your computer except the song names you choose to send to Claude for tagging.');
+}
+
+async function start() {
+  $('#gate').hidden = true;
+  $('#app').hidden = false;
+  engine = createEngine(desktop);
+  await engine.init();
+  await loadConfig();
+  await loadLibrary();
+  bindUI();
+  render();
+  window.claude.use('sample').then((s) => { sample = s; render(); }).catch(() => {});
+  checkTools().then(() => engine.tools.ytdlp && engine.updateYtdlp().then(render));
+  if (S.config.quickAdd) enableQuickAdd(false);
+}
+
+// ------------------------------------------------------------------ storage
+
+const fs = () => desktop.fs;
+const configPath = () => `${engine.env.home}/.nippit/config.json`;
+const metaPath = (name) => `${S.config.musicDir}/.nippit/${name}`;
+const abs = (id) => `${S.config.musicDir}/${id}`;
+const backupPath = (id) => metaPath(`originals/${id}`);
+
+async function loadConfig() {
+  try { Object.assign(S.config, JSON.parse(await fs().readFile(configPath(), 'utf8'))); } catch {}
+  S.config.musicDir = engine.expand(S.config.musicDir || '~/Music/Nippit');
+  await fs().mkdir(`${S.config.musicDir}/.nippit`, { recursive: true }).catch(() => {});
+  $('#fmt').value = S.config.format;
+  $('#whole').checked = !!S.config.wholePlaylist;
+}
+
+async function saveConfig() {
+  try {
+    await fs().mkdir(dirName(configPath()), { recursive: true });
+    await fs().writeFile(configPath(), JSON.stringify(S.config, null, 2));
+  } catch (e) { toast(`Couldn’t save settings: ${e.message}`); }
+}
+
+async function loadLibrary() {
+  S.tracks.clear();
+  S.playlists = [];
+  try { for (const t of JSON.parse(await fs().readFile(metaPath('library.json'), 'utf8')).tracks || []) S.tracks.set(t.id, t); } catch {}
+  try { S.playlists = JSON.parse(await fs().readFile(metaPath('playlists.json'), 'utf8')).playlists || []; } catch {}
+}
+
+let persistTimer;
+function persist() {
+  clearTimeout(persistTimer);
+  persistTimer = setTimeout(async () => {
+    try {
+      await fs().writeFile(metaPath('library.json'), JSON.stringify({ version: 1, tracks: [...S.tracks.values()] }));
+      await fs().writeFile(metaPath('playlists.json'), JSON.stringify({ version: 1, playlists: S.playlists }, null, 1));
+    } catch (e) { toast(`Couldn’t save the library index: ${e.message}`); }
+  }, 400);
+}
+
+// ------------------------------------------------------------------ library
+
+async function scan() {
+  if (S.scanning || !engine.tools.ffprobe) return;
+  S.scanning = true; schedule();
+  try {
+    const files = await engine.walk(S.config.musicDir, 5);
+    const seen = new Set();
+    const todo = [];
+    for (const f of files) {
+      const id = f.path.slice(S.config.musicDir.length + 1);
+      seen.add(id);
+      const t = S.tracks.get(id);
+      if (!t || t.unreadable || t.mtime !== f.mtimeMs || t.size !== f.size) todo.push({ id, stat: f });
+    }
+    for (const id of [...S.tracks.keys()]) if (!seen.has(id)) forgetTrack(id);
+    await pool(todo, 3, async ({ id, stat }) => { await indexFile(id, stat); schedule(); });
+  } catch (e) { toast(`Couldn’t read your music folder: ${e.message}`); }
+  S.scanning = false;
+  persist();
+  render();
+  queueAnalysis([...S.tracks.values()].filter((t) => t.bpm == null && !t.bpmFailed).map((t) => t.id));
+}
+
+async function indexFile(id, stat, extra = {}) {
+  stat = stat || await engine.stat(abs(id));
+  const prev = S.tracks.get(id) || {};
+  const t = { ...prev, id, name: baseName(id), ext: extOf(id), size: stat.size, mtime: stat.mtimeMs, added: prev.added || Date.now(), ...extra };
+  try {
+    const info = await engine.probe(abs(id));
+    const fromName = /^(.+?) - (.+)$/.exec(stem(id));
+    Object.assign(t, {
+      duration: info.duration, codec: info.codec, bitrate: info.bitrate, hasCover: info.hasCover,
+      title: info.title || cleanTitle(fromName ? fromName[2] : stem(id)),
+      artist: info.artist || (fromName ? fromName[1] : ''),
+      album: info.album, year: info.year, genre: info.genre,
+      style: info.style || prev.style || '', mood: info.mood || prev.mood || '',
+    });
+    if (info.bpm && t.bpmSource !== 'manual' && t.bpmSource !== 'tap') { t.bpm = info.bpm; t.bpmSource = t.bpmSource || 'tag'; }
+    delete t.unreadable;
+  } catch { t.title = t.title || stem(id); t.unreadable = true; }
+  S.tracks.set(id, t);
+  return t;
+}
+
+function forgetTrack(id) {
+  S.tracks.delete(id);
+  S.selected.delete(id);
+  for (const p of S.playlists) p.items = p.items.filter((x) => x !== id);
+  if (D?.id === id) closeDetail();
+}
+
+function renameTrack(oldId, newId) {
+  const t = S.tracks.get(oldId);
+  S.tracks.delete(oldId);
+  Object.assign(t, { id: newId, name: baseName(newId) });
+  S.tracks.set(newId, t);
+  for (const p of S.playlists) p.items = p.items.map((x) => (x === oldId ? newId : x));
+  if (S.selected.delete(oldId)) S.selected.add(newId);
+  if (D?.id === oldId) D.id = newId;
+  if (S.playing === oldId) S.playing = newId;
+  if ($('#audio').dataset.id === oldId) $('#audio').dataset.id = newId;
+}
+
+async function saveTags(t, { rename = false, quiet = false } = {}) {
+  try {
+    await engine.writeTags(abs(t.id), t);
+    if (rename && t.title) {
+      const name = `${safeName(t.artist ? `${t.artist} - ${t.title}` : t.title)}.${t.ext}`;
+      const newId = (t.id.includes('/') ? `${dirName(t.id)}/` : '') + name;
+      if (newId !== t.id) {
+        if (await fs().exists(abs(newId))) throw new Error(`“${name}” already exists in that folder`);
+        await fs().rename(abs(t.id), abs(newId));
+        if (await fs().exists(backupPath(t.id))) {
+          await fs().mkdir(dirName(backupPath(newId)), { recursive: true });
+          await fs().rename(backupPath(t.id), backupPath(newId)).catch(() => {});
+        }
+        renameTrack(t.id, newId);
+      }
+    }
+    const st = await engine.stat(abs(t.id));
+    t.size = st.size; t.mtime = st.mtimeMs;
+    persist();
+    if (!quiet) toast('Saved to the file');
+    return true;
+  } catch (e) {
+    toast(`Couldn’t save ${t.name}: ${e.message}`);
+    return false;
+  } finally { schedule(); }
+}
+
+async function importFiles(files) {
+  const list = [...files].filter((f) => AUDIO_EXT.has(extOf(f.name)));
+  if (!list.length) return toast('Those aren’t audio files Nippit can read.');
+  const dir = `${S.config.musicDir}/Imported`;
+  await fs().mkdir(dir, { recursive: true });
+  let n = 0;
+  for (const f of list) {
+    try {
+      const ext = extOf(f.name), base = safeName(stem(f.name)) || 'Untitled';
+      let target = `${dir}/${base}.${ext}`;
+      for (let k = 2; await fs().exists(target); k++) target = `${dir}/${base} (${k}).${ext}`;
+      await fs().writeFile(target, new Uint8Array(await f.arrayBuffer()));
+      const id = target.slice(S.config.musicDir.length + 1);
+      await indexFile(id);
+      queueAnalysis([id]);
+      n++;
+      schedule();
+    } catch (e) { toast(`Couldn’t add ${f.name}: ${e.message}`); }
+  }
+  persist();
+  if (n) toast(`Added ${plural(n, 'song')} to Imported`);
+}
+
+// ------------------------------------------------------------------ tempo analysis
+
+const analysisQueue = [];
+let analysisRunning = 0;
+
+function queueAnalysis(ids, force = false) {
+  for (const id of ids) {
+    const t = S.tracks.get(id);
+    if (!t || (!force && t.bpm != null)) continue;
+    if (force) { delete t.bpmFailed; t.bpmForce = true; }
+    if (!analysisQueue.includes(id) && !S.analyzing.has(id)) analysisQueue.push(id);
+  }
+  pumpAnalysis();
+  schedule();
+}
+
+function pumpAnalysis() {
+  if (!engine?.tools.ffmpeg) return;
+  while (analysisRunning < 2 && analysisQueue.length) {
+    const id = analysisQueue.shift();
+    analysisRunning++;
+    S.analyzing.add(id);
+    analyze(id).finally(() => {
+      analysisRunning--;
+      S.analyzing.delete(id);
+      persist();
+      schedule();
+      pumpAnalysis();
+    });
+  }
+}
+
+async function analyze(id) {
+  const t = S.tracks.get(id);
+  if (!t) return;
+  try {
+    const dur = t.duration || 0;
+    const from = dur > 60 ? Math.min(dur * 0.15, 45) : 0; // skip the intro, where the beat often isn't in yet
+    const pcm = await engine.decodePCM(abs(id), 11025, from, 120);
+    const r = estimateTempo(pcm, 11025);
+    if (r) Object.assign(t, { bpm: r.bpm, bpmConf: r.confidence, bpmSource: 'measured' });
+    else t.bpmFailed = true;
+  } catch { t.bpmFailed = true; }
+  delete t.bpmForce;
+}
+
+// ------------------------------------------------------------------ downloads
+
+function enqueue(url, opts = {}) {
+  url = String(url || '').trim();
+  if (!isYouTube(url)) { toast('That doesn’t look like a YouTube link.'); return null; }
+  if (!/^https?:\/\//i.test(url)) url = `https://${url}`;
+  const job = {
+    id: Math.random().toString(36).slice(2), url, format: opts.format || S.config.format,
+    whole: opts.whole ?? S.config.wholePlaylist, status: 'queued', pct: 0, title: '', item: '', phase: '',
+    files: [], error: '', log: [], showLog: false,
+  };
+  S.jobs.unshift(job);
+  runJobs();
+  schedule();
+  return job;
+}
+
+let jobRunning = false;
+async function runJobs() {
+  if (jobRunning || !engine.ready()) return;
+  const job = [...S.jobs].reverse().find((j) => j.status === 'queued');
+  if (!job) return;
+  jobRunning = true;
+  job.status = 'downloading';
+  schedule();
+  const outDir = `${S.config.musicDir}/YouTube`;
+  await fs().mkdir(outDir, { recursive: true }).catch(() => {});
+  const task = engine.download(job.url, { format: job.format, playlist: job.whole, outDir }, {
+    progress: (pct, title) => { job.pct = pct; job.phase = ''; if (title && title !== 'NA') job.title = title; schedule(); },
+    item: (i, n) => { job.item = `${i} of ${n}`; schedule(); },
+    phase: (p) => { job.phase = p; schedule(); },
+    file: (path) => { job.files.push(path); afterDownload(path); },
+    line: (l) => { job.log.push(l); if (job.log.length > 400) job.log.shift(); if (job.showLog) schedule(); },
+  });
+  job.cancel = task.cancel;
+  const r = await task.promise;
+  job.cancel = null;
+  if (r.cancelled) job.status = 'cancelled';
+  else if (r.code === 0) job.status = 'done';
+  else {
+    job.status = job.files.length ? 'partial' : 'failed';
+    job.error = (r.lastError || r.error?.message || 'yt-dlp stopped with an error.').replace(/;?\s*please report this issue[\s\S]*$/i, '').slice(0, 280);
+  }
+  jobRunning = false;
+  if (job.status === 'done') notify(`Downloaded ${job.files.length > 1 ? plural(job.files.length, 'song') : job.title || 'your song'}`);
+  schedule();
+  runJobs();
+}
+
+async function afterDownload(path) {
+  path = slash(path);
+  if (!path.startsWith(`${S.config.musicDir}/`)) return;
+  const id = path.slice(S.config.musicDir.length + 1);
+  try {
+    const t = await indexFile(id, null, { source: 'youtube' });
+    const title = cleanTitle(t.title), artist = cleanArtist(t.artist);
+    if (title !== t.title || artist !== t.artist) { Object.assign(t, { title, artist }); await saveTags(t, { quiet: true }); }
+    queueAnalysis([t.id]);
+    persist();
+  } catch (e) { toast(`Downloaded, but couldn’t read ${baseName(path)}: ${e.message}`); }
+  schedule();
+}
+
+// ------------------------------------------------------------------ tools
+
+async function checkTools() {
+  await engine.detect();
+  render();
+  if (engine.ready()) { runJobs(); pumpAnalysis(); scan(); }
+}
+
+async function installTools() {
+  S.toolsBusy = true;
+  S.toolLog = [];
+  render();
+  const r = await engine.install((line) => { S.toolLog.push(line.replace(/\x1b\[[0-9;]*[A-Za-z]/g, '')); if (S.toolLog.length > 300) S.toolLog.shift(); schedule(); });
+  if (r?.message) S.toolLog.push(r.message);
+  S.toolsBusy = false;
+  await checkTools();
+  toast(engine.ready() ? 'yt-dlp and ffmpeg are ready.' : 'Some tools are still missing. See the log in Settings.');
+  if (engine.ready()) scan();
+}
+
+async function updateTools() {
+  S.toolsBusy = true; S.toolLog = []; render();
+  const v = await engine.updateYtdlp((l) => { S.toolLog.push(l); schedule(); });
+  S.toolsBusy = false;
+  toast(v ? `yt-dlp is at ${v}` : 'Couldn’t update yt-dlp.');
+  render();
+}
+
+// ------------------------------------------------------------------ quick add (global shortcut)
+
+const keyLabel = () => (document.body.classList.contains('mac') ? '⌥⇧Y' : 'Alt+Shift+Y');
+
+async function enableQuickAdd(fromClick) {
+  try {
+    if (fromClick) await desktop.permissions.request(['shortcuts', 'notifications']);
+    if ((await desktop.permissions.state('shortcuts')) !== 'granted') {
+      if (fromClick) toast('Nippit wasn’t allowed to use a global shortcut.');
+      return;
+    }
+    const ok = await desktop.globalShortcut.register(QUICK_KEY, quickAdd);
+    S.quickAddOn = ok;
+    if (!ok && fromClick) toast(`${keyLabel()} is already taken by another app.`);
+    if (fromClick) { S.config.quickAdd = ok; saveConfig(); }
+  } catch (e) { if (fromClick) toast(`Couldn’t set the shortcut: ${e.message}`); }
+  render();
+}
+
+async function disableQuickAdd() {
+  await desktop.globalShortcut.unregister(QUICK_KEY).catch(() => {});
+  S.quickAddOn = false;
+  S.config.quickAdd = false;
+  saveConfig();
+  render();
+}
+
+async function quickAdd() {
+  const text = (await engine.readClipboard().catch(() => '')).split(/\s/)[0];
+  if (isYouTube(text)) { enqueue(text); notify('Added to Nippit. Downloading now.'); }
+  else notify(`Copy a YouTube link first, then press ${keyLabel()}.`);
+}
+
+function notify(body) {
+  desktop.notification.show({ body: body.slice(0, 300) }).catch(() => toast(body));
+}
+
+// ------------------------------------------------------------------ playback
+
+const audio = () => $('#audio');
+
+async function loadAudio(id) {
+  const a = audio();
+  if (a.dataset.id === id && a.src) return;
+  const t = S.tracks.get(id);
+  const bytes = await fs().readFile(abs(id));
+  const mime = { mp3: 'audio/mpeg', m4a: 'audio/mp4', aac: 'audio/aac', opus: 'audio/ogg', ogg: 'audio/ogg', webm: 'audio/webm', flac: 'audio/flac', wav: 'audio/wav' }[t?.ext] || '';
+  if (a.src) URL.revokeObjectURL(a.src);
+  a.src = URL.createObjectURL(new Blob([bytes], { type: mime }));
+  a.dataset.id = id;
+}
+
+function unloadAudio(id) {
+  const a = audio();
+  if (a.dataset.id !== id) return;
+  a.pause();
+  if (a.src) URL.revokeObjectURL(a.src);
+  a.removeAttribute('src');
+  a.dataset.id = '';
+  a.load();
+}
+
+async function togglePlay(id, at) {
+  const a = audio();
+  try {
+    if (at == null && S.playing === id && !a.paused) { a.pause(); return; }
+    await loadAudio(id);
+    S.playing = id;
+    if (at != null) a.currentTime = at;
+    await a.play();
+  } catch (e) { toast(`Can’t play this file here: ${e.message}`); }
+}
+
+// ------------------------------------------------------------------ detail panel
+
+function openDetail(id) {
+  const t = S.tracks.get(id);
+  if (!t) return;
+  if (D?.cover) URL.revokeObjectURL(D.cover);
+  D = {
+    id, draft: Object.fromEntries(AI_FIELDS.map((f) => [f, t[f] || ''])), rename: false,
+    pcm: null, rate: 8000, peaks: null, dur: t.duration || 0, start: 0, end: t.duration || 0,
+    fadeIn: 0, fadeOut: 0, cover: null, hasBackup: false, busy: '', waveError: '', taps: [], tapBpm: null,
+  };
+  const mine = D;
+  render();
+  engine.extractCover(abs(id)).then((bytes) => {
+    if (D !== mine || !bytes) return;
+    D.cover = URL.createObjectURL(new Blob([bytes], { type: 'image/jpeg' }));
+    render();
+  });
+  const rate = (t.duration || 0) > 1200 ? 2000 : 8000;
+  engine.decodePCM(abs(id), rate).then((pcm) => {
+    if (D !== mine) return;
+    Object.assign(D, { pcm, rate, peaks: waveformPeaks(pcm, 1400), dur: pcm.length / rate });
+    D.end = D.dur;
+    render();
+  }).catch((e) => { if (D === mine) { D.waveError = e.message; render(); } });
+  fs().exists(backupPath(id)).then((x) => { if (D === mine) { D.hasBackup = x; render(); } });
+}
+
+function closeDetail() {
+  if (D?.cover) URL.revokeObjectURL(D.cover);
+  D = null;
+  render();
+}
+
+async function applyTrim() {
+  const id = D.id;
+  D.busy = 'Cutting…';
+  render();
+  try {
+    unloadAudio(id);
+    await engine.trim(abs(id), D.start, D.end, { fadeIn: D.fadeIn, fadeOut: D.fadeOut, backup: backupPath(id) });
+    await indexFile(id);
+    persist();
+    toast('Trimmed. The original is kept until you remove it.');
+    openDetail(id);
+  } catch (e) {
+    D.busy = '';
+    toast(`Couldn’t trim: ${e.message}`);
+    render();
+  }
+}
+
+async function restoreOriginal() {
+  const id = D.id;
+  try {
+    unloadAudio(id);
+    await fs().copyFile(backupPath(id), abs(id));
+    await fs().rm(backupPath(id), { force: true });
+    await indexFile(id);
+    persist();
+    toast('Original restored.');
+    openDetail(id);
+  } catch (e) { toast(`Couldn’t restore: ${e.message}`); }
+}
+
+async function dropOriginal() {
+  try {
+    await engine.trash(backupPath(D.id));
+    D.hasBackup = false;
+    toast('The untrimmed original is in the trash.');
+    render();
+  } catch (e) { toast(`Couldn’t remove it: ${e.message}`); }
+}
+
+function tap() {
+  const now = performance.now();
+  if (D.taps.length && now - D.taps[D.taps.length - 1] > 2000) D.taps = [];
+  D.taps.push(now);
+  if (D.taps.length > 12) D.taps.shift();
+  if (D.taps.length >= 4) {
+    const gaps = D.taps.slice(1).map((x, i) => x - D.taps[i]).sort((a, b) => a - b);
+    D.tapBpm = Math.round(60000 / gaps[Math.floor(gaps.length / 2)]);
+  }
+  render();
+}
+
+function setBpm(t, bpm, source) {
+  t.bpm = Math.round(bpm * 10) / 10;
+  t.bpmSource = source;
+  delete t.bpmFailed;
+  persist();
+  render();
+}
+
+// waveform drawing and dragging the cut points
+function drawWave() {
+  const c = $('#wave-canvas');
+  if (!c || !D?.peaks) return;
+  const w = c.clientWidth, h = c.clientHeight, dpr = window.devicePixelRatio || 1;
+  if (c.width !== Math.round(w * dpr)) { c.width = Math.round(w * dpr); c.height = Math.round(h * dpr); }
+  const g = c.getContext('2d');
+  g.setTransform(dpr, 0, 0, dpr, 0, 0);
+  g.clearRect(0, 0, w, h);
+  const { ink, mute, red } = D.colors || (D.colors = { ink: cssColor('--ink'), mute: cssColor('--line-2'), red: cssColor('--red') });
+  const xs = D.start / D.dur * w, xe = D.end / D.dur * w;
+  const bars = Math.floor(w / 3);
+  for (let i = 0; i < bars; i++) {
+    const p = D.peaks[Math.floor((i / bars) * D.peaks.length)] || 0;
+    const bh = Math.max(1, p * (h - 16));
+    const x = i * 3;
+    g.fillStyle = x >= xs && x <= xe ? ink : mute;
+    g.fillRect(x, (h - bh) / 2, 2, bh);
+  }
+  g.fillStyle = red;
+  for (const x of [xs, xe]) { g.fillRect(Math.round(x) - 1, 0, 2, h); g.fillRect(Math.round(x) - 5, 0, 10, 4); }
+  const a = audio();
+  if (S.playing === D.id && a.dataset.id === D.id) { g.fillStyle = red; g.globalAlpha = .55; g.fillRect(a.currentTime / D.dur * w, 0, 1, h); g.globalAlpha = 1; }
+}
+
+function updateTrimLabels() {
+  const el = $('#trim-times');
+  if (el) el.innerHTML = trimTimes();
+}
+const trimTimes = () => `<span>Start <b>${clockTenth(D.start)}</b></span><span>Keeps <b>${clock(D.end - D.start)}</b> of ${clock(D.dur)}</span><span>End <b>${clockTenth(D.end)}</b></span>`;
+
+function bindWave() {
+  const box = $('#wave');
+  if (!box || !D?.peaks) return;
+  const hit = (x, w) => (Math.abs(x - D.start / D.dur * w) < 10 ? 'start' : Math.abs(x - D.end / D.dur * w) < 10 ? 'end' : null);
+  box.onpointermove = (e) => { if (!box.dataset.drag) { const r = box.getBoundingClientRect(); box.style.cursor = hit(e.clientX - r.left, r.width) ? 'ew-resize' : 'pointer'; } };
+  box.onpointerdown = (e) => {
+    const r = box.getBoundingClientRect();
+    const toTime = (cx) => Math.max(0, Math.min(D.dur, ((cx - r.left) / r.width) * D.dur));
+    const which = hit(e.clientX - r.left, r.width);
+    if (!which) { togglePlay(D.id, toTime(e.clientX)); return; }
+    box.setPointerCapture(e.pointerId);
+    box.dataset.drag = which;
+    const move = (ev) => {
+      const t = toTime(ev.clientX);
+      if (which === 'start') D.start = Math.min(t, D.end - 1); else D.end = Math.max(t, D.start + 1);
+      drawWave(); updateTrimLabels();
+    };
+    const up = () => {
+      box.removeEventListener('pointermove', move);
+      box.removeEventListener('pointerup', up);
+      delete box.dataset.drag;
+      render();
+      togglePlay(D.id, which === 'start' ? D.start : Math.max(D.start, D.end - 4)); // hear the cut you just made
+    };
+    box.addEventListener('pointermove', move);
+    box.addEventListener('pointerup', up);
+  };
+}
+
+// keep the playhead moving, and stop at the end handle so you hear what you'll keep
+(function tick() {
+  const a = $('#audio');
+  if (D && S.playing === D.id && !a.paused) {
+    if (D.end < D.dur - 0.05 && a.currentTime >= D.end) a.pause();
+    drawWave();
+  }
+  requestAnimationFrame(tick);
+})();
+
+// ------------------------------------------------------------------ AI tagging
+
+async function aiTag(ids) {
+  if (!sample) return toast('Tagging with Claude isn’t available here.');
+  const tracks = ids.map((id) => S.tracks.get(id)).filter(Boolean);
+  if (!tracks.length) return;
+  S.modal = { kind: 'ai', phase: 'working', done: 0, total: tracks.length, rows: [] };
+  render();
+  try {
+    const res = await suggestTags(sample, tracks, (done) => { if (S.modal) { S.modal.done = done; render(); } });
+    if (!S.modal) return;
+    S.modal.rows = res.map((r) => {
+      const t = S.tracks.get(r.id);
+      const changes = AI_FIELDS
+        .filter((f) => r[f] && String(r[f]) !== String(t?.[f] ?? ''))
+        .map((f) => ({ f, from: t?.[f] ?? '', to: r[f] }));
+      return { id: r.id, conf: r.confidence, changes, on: r.confidence >= 0.6 };
+    }).filter((r) => r.changes.length && S.tracks.has(r.id));
+    S.modal.phase = 'review';
+  } catch (e) {
+    if (!S.modal) return;
+    S.modal.phase = 'error';
+    S.modal.error = e?.code === 'rate_limited' ? 'Claude is busy right now. Try again in a minute.'
+      : e?.code === 'not_granted' ? 'Nippit wasn’t allowed to ask Claude. You’ll be asked again next time.'
+      : (e?.message || String(e));
+  }
+  render();
+}
+
+async function applyAI() {
+  const rows = S.modal.rows.filter((r) => r.on);
+  S.modal.phase = 'saving'; S.modal.done = 0; S.modal.total = rows.length;
+  render();
+  let ok = 0;
+  for (const r of rows) {
+    const t = S.tracks.get(r.id);
+    if (!t) continue;
+    for (const c of r.changes) t[c.f] = c.to;
+    if (await saveTags(t, { quiet: true })) ok++;
+    S.modal.done++;
+    render();
+  }
+  S.modal = null;
+  if (D) openDetail(D.id);
+  toast(`Updated ${plural(ok, 'song')}`);
+  render();
+}
+
+// ------------------------------------------------------------------ playlists
+
+function currentPlaylist() {
+  return S.view.startsWith('pl:') ? S.playlists.find((p) => p.id === S.view.slice(3)) : null;
+}
+
+function newPlaylist(ids = []) {
+  const p = { id: Math.random().toString(36).slice(2, 9), name: 'New playlist', items: [...ids] };
+  S.playlists.push(p);
+  persist();
+  return p;
+}
+
+function addToPlaylist(p, ids) {
+  let n = 0;
+  for (const id of ids) if (!p.items.includes(id)) { p.items.push(id); n++; }
+  persist();
+  toast(`Added ${plural(n, 'song')} to ${p.name}`);
+}
+
+async function exportPlaylist(p) {
+  try {
+    const dir = `${S.config.musicDir}/Playlists`;
+    await fs().mkdir(dir, { recursive: true });
+    const lines = ['#EXTM3U', `#PLAYLIST:${p.name}`];
+    for (const id of p.items) {
+      const t = S.tracks.get(id);
+      if (!t) continue;
+      lines.push(`#EXTINF:${Math.round(t.duration || 0)},${t.artist ? `${t.artist} - ` : ''}${t.title}`, engine.native(`../${id}`));
+    }
+    const file = `${dir}/${safeName(p.name) || 'Playlist'}.m3u8`;
+    await fs().writeFile(file, `${lines.join('\n')}\n`);
+    toast(`Saved ${baseName(file)} in Playlists`);
+    engine.showInFolder(file).catch(() => {});
+  } catch (e) { toast(`Couldn’t export: ${e.message}`); }
+}
+
+// ------------------------------------------------------------------ sorting and filtering
+
+const effBpm = (t) => (t.bpm == null ? null : S.config.fold ? foldTempo(t.bpm) : t.bpm);
+const SORT = {
+  title: (t) => (t.title || t.name).toLowerCase(), artist: (t) => (t.artist || '').toLowerCase(),
+  album: (t) => (t.album || '').toLowerCase(), year: (t) => t.year || '', genre: (t) => (t.genre || '').toLowerCase(),
+  mood: (t) => (t.mood || '').toLowerCase(), bpm: effBpm, time: (t) => t.duration || 0, added: (t) => t.added || 0,
+};
+function sortTracks(list, key, dir) {
+  const f = SORT[key] || SORT.added;
+  return [...list].sort((a, b) => {
+    const x = f(a), y = f(b);
+    const ex = x == null || x === '', ey = y == null || y === '';
+    if (ex || ey) return ex === ey ? 0 : ex ? 1 : -1; // blanks last
+    return (x < y ? -1 : x > y ? 1 : 0) * dir;
+  });
+}
+function filterTracks(list) {
+  const q = S.query.trim().toLowerCase();
+  if (!q) return list;
+  const range = /^(\d{2,3})\s*[-–]\s*(\d{2,3})$/.exec(q);
+  if (range) {
+    const lo = +range[1], hi = +range[2];
+    return list.filter((t) => { const b = effBpm(t); return b != null && b >= lo && b <= hi; });
+  }
+  return list.filter((t) => [t.title, t.artist, t.album, t.genre, t.style, t.mood, t.name].some((v) => String(v || '').toLowerCase().includes(q)));
+}
+
+// ------------------------------------------------------------------ render
+
+let pending = 0;
+function schedule() { if (!pending) pending = setTimeout(() => { pending = 0; render(); }, 120); }
+
+function render() {
+  if ($('#app').hidden) return;
+  clearTimeout(pending); pending = 0;
+  const focus = document.activeElement;
+  const fid = focus?.id, sel = fid && 'selectionStart' in focus ? [focus.selectionStart, focus.selectionEnd] : null;
+  const mainScroll = $('.scroll-y')?.scrollTop;
+  const detailScroll = $('#detail').scrollTop;
+
+  $('#side').innerHTML = renderSide();
+  $('#main').innerHTML = renderMain();
+  renderDetail();
+  renderModal();
+
+  const s = $('.scroll-y'); if (s && mainScroll) s.scrollTop = mainScroll;
+  if (detailScroll) $('#detail').scrollTop = detailScroll;
+  if (fid && fid !== document.activeElement?.id) {
+    const el = document.getElementById(fid);
+    if (el) { el.focus(); if (sel) try { el.setSelectionRange(...sel); } catch {} }
+  }
+}
+
+function navItem(view, label, count = '', alert = false) {
+  return `<button class="nav-i ${S.view === view ? 'on' : ''}" data-view="${esc(view)}"><span>${esc(label)}</span><span class="n ${alert ? 'alert' : ''}">${esc(count)}</span></button>`;
+}
+
+function renderSide() {
+  const active = S.jobs.filter((j) => j.status === 'downloading' || j.status === 'queued').length;
+  const measuring = analysisQueue.length + analysisRunning;
+  const status = S.scanning ? 'Reading your folder' : active ? `Downloading · ${active} in queue` : measuring ? `Measuring tempo · ${measuring} left` : '';
+  return `
+    ${navItem('library', 'Library', S.tracks.size || '')}
+    ${navItem('downloads', 'Downloads', active || '')}
+    <div class="nav-h"><span>Playlists</span><button class="icon-btn" data-act="pl-new" title="New playlist" aria-label="New playlist">+</button></div>
+    ${S.playlists.map((p) => navItem(`pl:${p.id}`, p.name, p.items.length)).join('') || '<p class="muted small" style="padding:4px 10px;margin:0">None yet. Select songs and choose “Add to playlist”.</p>'}
+    <div class="side-foot">
+      <div class="status">${status ? `<span class="dot"></span>${esc(status)}` : ''}</div>
+      ${navItem('settings', 'Settings', engine.ready() ? '' : 'Setup', !engine.ready())}
+    </div>`;
+}
+
+function renderMain() {
+  if (S.view === 'downloads') return renderDownloads();
+  if (S.view === 'settings') return renderSettings();
+  const pl = currentPlaylist();
+  if (S.view.startsWith('pl:') && !pl) S.view = 'library';
+  return renderTracks(pl);
+}
+
+function renderTracks(pl) {
+  const all = [...S.tracks.values()];
+  let list = pl ? pl.items.map((id) => S.tracks.get(id)).filter(Boolean) : sortTracks(all, S.sort.key, S.sort.dir);
+  list = filterTracks(list);
+  S.visible = list.map((t) => t.id);
+  const n = S.selected.size;
+  const untagged = all.filter((t) => !t.genre || !t.artist).map((t) => t.id);
+  const plOptions = `<select id="pl-add" class="mini-sel" data-act="pl-add" aria-label="Add to playlist"><option value="">Add to playlist…</option>${S.playlists.filter((p) => p !== pl).map((p) => `<option value="${esc(p.id)}">${esc(p.name)}</option>`).join('')}<option value="__new">New playlist</option></select>`;
+
+  let actions;
+  if (n && S.confirmTrash) {
+    actions = `<span class="sel-n">Move ${plural(n, 'file')} to the trash?</span><button class="btn danger" data-act="trash-yes">Move to trash</button><button class="btn ghost" data-act="trash-no">Cancel</button>`;
+  } else if (n) {
+    actions = `<span class="sel-n">${n} selected</span>
+      ${sample ? '<button class="btn" data-act="ai-sel">Tag with AI</button>' : ''}
+      <button class="btn" data-act="bpm-sel">Measure tempo again</button>
+      ${plOptions}
+      ${pl ? '<button class="btn" data-act="pl-remove">Remove from playlist</button>' : ''}
+      <button class="btn danger" data-act="trash-ask">Move to trash</button>
+      <button class="btn ghost" data-act="sel-clear">Clear</button>`;
+  } else if (pl) {
+    actions = S.confirmDelete
+      ? `<span class="sel-n">Delete this playlist? Songs stay in your library.</span><button class="btn danger" data-act="pl-delete-yes">Delete</button><button class="btn ghost" data-act="pl-delete-no">Cancel</button>`
+      : `<button class="btn" data-act="pl-bpm">Order by tempo</button><button class="btn primary" data-act="pl-export" ${pl.items.length ? '' : 'disabled'}>Export .m3u8</button><button class="btn ghost" data-act="pl-delete">Delete</button>`;
+  } else {
+    actions = `<button class="btn" data-act="add-files">Add files</button>
+      ${sample ? `<button class="btn" data-act="ai-untagged" ${untagged.length ? '' : 'disabled'}>Tag with AI${untagged.length ? ` · ${untagged.length} untagged` : ''}</button>` : ''}
+      <button class="btn ghost" data-act="rescan" ${S.scanning ? 'disabled' : ''}>Rescan folder</button>`;
+  }
+
+  const title = pl
+    ? `<input id="pl-name" class="pl-name" type="text" value="${esc(pl.name)}" aria-label="Playlist name">`
+    : `<h1>Library <span class="count">${plural(S.tracks.size, 'song')}</span></h1>`;
+  const bpms = list.map(effBpm).filter((b) => b != null);
+  const sub = pl && list.length ? `<div class="subbar"><span>${plural(list.length, 'song')} · ${clock(list.reduce((s, t) => s + (t.duration || 0), 0))}</span>${bpms.length ? `<span>Tempo ${Math.round(Math.min(...bpms))}–${Math.round(Math.max(...bpms))} BPM</span>` : ''}<span>Sorting a column changes the playlist order. Exports keep what you see.</span></div>` : '';
+
+  let body;
+  if (!S.tracks.size) {
+    body = `<div class="empty"><h2>${S.scanning ? 'Reading your folder…' : 'Nothing here yet'}</h2><p>Paste a YouTube link above, drag one onto this window, or drop audio files here. Songs are saved in <b>${esc(S.config.musicDir)}</b>.</p><button class="btn" data-act="add-files">Add files</button></div>`;
+  } else if (pl && !pl.items.length) {
+    body = '<div class="empty"><h2>An empty playlist</h2><p>Go to your library, select songs, and choose “Add to playlist”.</p><button class="btn" data-view="library">Open library</button></div>';
+  } else if (!list.length) {
+    body = `<div class="empty"><h2>No matches</h2><p>Nothing matches “${esc(S.query)}”. Try a name, a genre, or a tempo range like 120-130.</p></div>`;
+  } else body = `<table class="tracks">${trackHead(list, pl)}<tbody>${list.map((t, i) => trackRow(t, i, pl)).join('')}</tbody></table>`;
+
+  return `
+    <div class="bar">
+      ${title}
+      <input id="search" class="search" type="search" placeholder="Search, or a tempo like 120-130" value="${esc(S.query)}" aria-label="Search">
+      <div class="actions">${actions}</div>
+    </div>
+    ${sub}
+    <div class="scroll-y">${body}</div>`;
+}
+
+function trackHead(list, pl) {
+  const cols = [['title', 'Title'], ['artist', 'Artist'], ['album', 'Album'], ['year', 'Year'], ['genre', 'Genre'], ['mood', 'Mood'], ['bpm', 'BPM'], ['time', 'Time']];
+  const all = list.length && list.every((t) => S.selected.has(t.id));
+  const arrow = (k) => (!pl && S.sort.key === k ? (S.sort.dir > 0 ? ' ↑' : ' ↓') : '');
+  return `<thead><tr>
+    <th class="c-sel"><input type="checkbox" data-act="sel-all" ${all ? 'checked' : ''} aria-label="Select all"></th>
+    <th class="c-play"></th>${pl ? '<th class="c-n">#</th>' : ''}
+    ${cols.map(([k, l]) => `<th class="c-${k} ${!pl && S.sort.key === k ? 'sorted' : ''}" data-sort="${k}">${l}${arrow(k)}</th>`).join('')}
+  </tr></thead>`;
+}
+
+function trackRow(t, i, pl) {
+  const a = $('#audio');
+  const playing = S.playing === t.id && !a.paused;
+  let bpm;
+  if (S.analyzing.has(t.id) || t.bpmForce) bpm = '<span class="muted">…</span>';
+  else if (t.bpm == null) bpm = `<span class="muted" title="${t.bpmFailed ? 'Couldn’t find a steady beat' : 'Not measured yet'}">—</span>`;
+  else {
+    const folded = S.config.fold && foldTempo(t.bpm) !== t.bpm;
+    bpm = `${folded ? `<span class="flag" title="Measured ${Math.round(t.bpm)}. Sorted as ${Math.round(foldTempo(t.bpm))} because half and double time are treated alike.">½×</span>` : ''}${Math.round(t.bpm)}`;
+  }
+  return `<tr data-id="${esc(t.id)}" class="${S.selected.has(t.id) ? 'sel' : ''} ${D?.id === t.id ? 'cur' : ''}">
+    <td class="c-sel"><input type="checkbox" data-act="sel" ${S.selected.has(t.id) ? 'checked' : ''} aria-label="Select ${esc(t.title)}"></td>
+    <td class="c-play"><button class="play ${playing ? 'on' : ''}" data-act="play" aria-label="${playing ? 'Pause' : 'Play'}">${playing ? ICON.pause : ICON.play}</button></td>
+    ${pl ? `<td class="c-n">${i + 1}</td>` : ''}
+    <td class="c-title" title="${esc(t.name)}">${esc(t.title || t.name)}</td>
+    <td class="c-artist">${esc(t.artist)}</td><td class="c-album">${esc(t.album)}</td><td class="c-year">${esc(t.year)}</td>
+    <td class="c-genre">${esc(t.genre)}</td><td class="c-mood">${esc(t.mood)}</td>
+    <td class="c-bpm">${bpm}</td><td class="c-time">${clock(t.duration)}</td></tr>`;
+}
+
+function renderDownloads() {
+  const jobs = S.jobs.map((j) => {
+    const running = j.status === 'downloading';
+    const status = {
+      queued: engine.ready() ? 'Waiting' : 'Waiting for yt-dlp and ffmpeg',
+      downloading: j.phase || (j.pct != null ? `${Math.round(j.pct)}%` : 'Starting'),
+      done: `Done · ${plural(j.files.length, 'song')}`, partial: `Stopped · ${plural(j.files.length, 'song')} saved`,
+      failed: 'Failed', cancelled: 'Cancelled',
+    }[j.status];
+    const pct = j.status === 'done' ? 100 : j.pct || 0;
+    const indef = running && (j.phase || j.pct == null);
+    return `<div class="card job ${j.status}">
+      <div class="job-top"><div class="job-t">${esc(j.title || j.url)}</div><div class="job-s">${esc(status)}</div></div>
+      <div class="meter ${indef ? 'indef' : ''}"><i style="width:${pct}%"></i></div>
+      <div class="job-meta">${esc(j.format.toUpperCase())}${j.item ? ` · song ${esc(j.item)}` : ''} · ${esc(j.url)}</div>
+      ${j.error ? `<p class="err small" style="margin:8px 0 0">${esc(j.error)}</p>` : ''}
+      <div class="row-act">
+        ${running ? `<button class="btn" data-act="job-cancel" data-job="${j.id}">Cancel</button>` : ''}
+        ${['failed', 'cancelled', 'partial'].includes(j.status) ? `<button class="btn" data-act="job-retry" data-job="${j.id}">Try again</button>` : ''}
+        <button class="btn ghost" data-act="job-log" data-job="${j.id}">${j.showLog ? 'Hide log' : 'Show log'}</button>
+      </div>
+      ${j.showLog ? `<pre class="log">${esc(j.log.slice(-120).join('\n') || 'No output yet.')}</pre>` : ''}
+    </div>`;
+  }).join('');
+  const finished = S.jobs.some((j) => !['queued', 'downloading'].includes(j.status));
+  return `
+    <div class="bar"><h1>Downloads</h1><div class="actions">${finished ? '<button class="btn ghost" data-act="jobs-clear">Clear finished</button>' : ''}</div></div>
+    <div class="scroll-y"><div class="list">
+      ${engine.ready() ? '' : toolsCard()}
+      ${jobs || `<div class="empty"><h2>Nothing downloading</h2><p>Paste a YouTube link above or drag one onto this window. ${S.quickAddOn ? `Or copy a link anywhere and press <span class="kbd">${keyLabel()}</span>.` : 'Turn on the quick-add shortcut in Settings to grab links from anywhere.'}</p></div>`}
+    </div></div>`;
+}
+
+function toolsCard() {
+  const tl = engine.tools;
+  const row = (name, t) => `<dt>${name}</dt><dd>${t ? `<span class="ok">Ready</span> · ${esc(t.version)}` : '<span class="err">Not found</span>'}</dd>`;
+  return `<div class="card set ${engine.ready() ? '' : 'warn'}">
+    <h3>yt-dlp and ffmpeg</h3>
+    <p>Nippit uses yt-dlp to download and ffmpeg to convert, tag and trim. ${engine.ready() ? 'yt-dlp updates itself each time Nippit opens.' : 'Install them once and Nippit takes care of the rest.'}</p>
+    <dl class="tools">${row('yt-dlp', tl.ytdlp)}${row('ffmpeg', tl.ffmpeg)}${row('ffprobe', tl.ffprobe)}</dl>
+    <div class="line">
+      ${engine.ready() ? '' : `<button class="btn primary" data-act="tools-install" ${S.toolsBusy ? 'disabled' : ''}>${S.toolsBusy ? 'Installing…' : 'Install missing tools'}</button>`}
+      ${tl.ytdlp ? `<button class="btn" data-act="tools-update" ${S.toolsBusy ? 'disabled' : ''}>Update yt-dlp</button>` : ''}
+      <button class="btn ghost" data-act="tools-check" ${S.toolsBusy ? 'disabled' : ''}>Check again</button>
+    </div>
+    ${S.toolLog.length ? `<pre class="log">${esc(S.toolLog.slice(-120).join('\n'))}</pre>` : ''}
+  </div>`;
+}
+
+function renderSettings() {
+  const dir = S.dirDraft ?? S.config.musicDir;
+  return `
+    <div class="bar"><h1>Settings</h1></div>
+    <div class="scroll-y"><div class="list">
+      <div class="card set">
+        <h3>Music folder</h3>
+        <p>Downloads go to <b>YouTube</b>, dropped files to <b>Imported</b>, exported playlists to <b>Playlists</b>. Nippit keeps its index in a hidden <b>.nippit</b> folder inside, so it moves with your music.</p>
+        <div class="line"><input id="set-dir" type="text" value="${esc(dir)}" spellcheck="false" aria-label="Music folder">
+          <button class="btn" data-act="dir-save" ${dir === S.config.musicDir ? 'disabled' : ''}>Use this folder</button>
+          <button class="btn ghost" data-act="dir-open">Open</button></div>
+      </div>
+      ${toolsCard()}
+      <div class="card set">
+        <h3>Quick add from anywhere</h3>
+        <p>Copy a YouTube link in any app, press <span class="kbd">${keyLabel()}</span>, and Nippit downloads it in the background. You can also drag a link from your browser onto this window.</p>
+        <div class="line">${S.quickAddOn
+          ? `<span class="ok">On</span><button class="btn ghost" data-act="quick-off">Turn off</button>`
+          : `<button class="btn" data-act="quick-on">Turn on ${keyLabel()}</button>`}</div>
+      </div>
+      <div class="card set">
+        <h3>Tempo</h3>
+        <p>Beat trackers often read a song at half or double its tempo, and a 70 BPM song walks at the same pace as a 140 BPM one. With this on, both sort together, marked ½×.</p>
+        <label class="check" style="color:var(--ink)"><input id="set-fold" type="checkbox" data-act="fold" ${S.config.fold ? 'checked' : ''}> Treat half and double time as the same tempo when sorting</label>
+      </div>
+      <div class="card set">
+        <h3>Tagging with Claude</h3>
+        <p>${sample ? 'Claude identifies songs from their names and suggests artist, title, album, year, genre, style and mood. You review every change before it’s written. Only names and existing tags are sent, never audio.' : 'Not available in this window.'}</p>
+      </div>
+    </div></div>`;
+}
+
+function renderDetail() {
+  const box = $('#detail');
+  const t = D && S.tracks.get(D.id);
+  $('#app').classList.toggle('has-detail', !!t);
+  if (!t) { box.hidden = true; box.innerHTML = ''; return; }
+  if (box.querySelector('#wave')?.dataset.drag) return; // don't redraw mid-drag
+  box.hidden = false;
+  const dr = D.draft;
+  const measuring = S.analyzing.has(t.id) || t.bpmForce;
+  const bpmSource = { measured: `Measured from the audio${t.bpmConf != null ? ` · ${Math.round(t.bpmConf * 100)}% sure` : ''}`, tag: 'From the file’s tags', manual: 'Set by you', tap: 'Tapped by you' }[t.bpmSource] || '';
+  const trimmed = D.start > 0.05 || D.end < D.dur - 0.05;
+  const fadeSel = (id, v) => { const name = id === 'fade-in' ? 'Fade in' : 'Fade out'; return `<select id="${id}" class="mini-sel" aria-label="${name}">${[0, 0.5, 1, 2, 4].map((s) => `<option value="${s}" ${v === s ? 'selected' : ''}>${name}: ${s ? `${s}s` : 'none'}</option>`).join('')}</select>`; };
+  D.colors = null; // re-read theme colours on each redraw of the panel
+
+  box.innerHTML = `
+    <div class="d-sec d-head">
+      ${D.cover ? `<img class="cover" src="${D.cover}" alt="">` : `<div class="cover" aria-hidden="true">${esc((t.title || t.name).trim()[0] || '♪')}</div>`}
+      <div><div class="d-title">${esc(t.title || t.name)}</div><div class="d-artist">${esc(t.artist || 'Unknown artist')}</div></div>
+      <button class="icon-btn" data-act="detail-close" aria-label="Close">×</button>
+    </div>
+
+    <div class="d-sec">
+      <div class="d-bpm">
+        <div class="tempo">${measuring ? '…' : t.bpm != null ? Math.round(t.bpm) : '—'}<small>BPM</small></div>
+        <div class="tempo-meta">${measuring ? 'Measuring…' : esc(bpmSource || (t.bpmFailed ? 'No steady beat found. Tap it in.' : ''))}</div>
+        <div class="row-act">
+          <button class="btn" data-act="bpm-half" ${t.bpm ? '' : 'disabled'} title="Halve it">÷2</button>
+          <button class="btn" data-act="bpm-double" ${t.bpm ? '' : 'disabled'} title="Double it">×2</button>
+          <button class="btn" data-act="tap" title="Tap along with the beat">Tap${D.tapBpm ? ` · ${D.tapBpm}` : ''}</button>
+          ${D.tapBpm ? `<button class="btn primary" data-act="tap-use">Use ${D.tapBpm}</button>` : ''}
+          <button class="btn ghost" data-act="bpm-again" ${measuring ? 'disabled' : ''}>Measure again</button>
+        </div>
+      </div>
+    </div>
+
+    <div class="d-sec">
+      <div class="sec-h"><h3>Trim</h3><span class="muted small">Drag the red edges · click to listen</span></div>
+      <div id="wave" class="wave">${D.peaks ? '<canvas id="wave-canvas"></canvas>' : `<div class="wave-msg">${esc(D.waveError ? `Can’t read the audio: ${D.waveError}` : 'Drawing the waveform…')}</div>`}</div>
+      ${D.peaks ? `<div id="trim-times" class="trim-times">${trimTimes()}</div>
+      <div class="row-act">
+        <button class="btn" data-act="trim-suggest">Find the music</button>
+        ${fadeSel('fade-in', D.fadeIn)}${fadeSel('fade-out', D.fadeOut)}
+      </div>
+      <div class="row-act">
+        <button class="btn primary" data-act="trim-apply" ${(trimmed || D.fadeIn || D.fadeOut) && !D.busy ? '' : 'disabled'}>${D.busy || 'Apply trim'}</button>
+        ${trimmed ? '<button class="btn ghost" data-act="trim-reset">Reset</button>' : ''}
+        ${D.hasBackup ? '<button class="btn ghost" data-act="trim-restore">Restore original</button><button class="btn ghost" data-act="trim-keep">Remove original</button>' : ''}
+      </div>
+      <p class="muted small" style="margin:8px 0 0">${D.fadeIn || D.fadeOut ? 'Fades re-encode the audio at high quality.' : 'Without fades, the cut keeps the audio untouched.'}${D.hasBackup ? ' The untrimmed original is kept in .nippit/originals.' : ''}</p>` : ''}
+    </div>
+
+    <form id="tags" class="d-sec">
+      <div class="sec-h"><h3>Tags</h3>${sample ? '<button class="btn ghost" type="button" data-act="ai-one">Ask Claude</button>' : ''}</div>
+      <div class="fields">
+        ${['title', 'artist', 'album', 'year', 'genre', 'style', 'mood'].map((f) => `<label class="${f === 'title' || f === 'artist' || f === 'album' ? 'wide' : ''}">${LABEL[f]}<input id="f-${f}" type="text" value="${esc(dr[f])}" data-field="${f}" spellcheck="false"></label>`).join('')}
+      </div>
+      <div class="row-act">
+        <button class="btn primary" type="submit">Save tags</button>
+        <label class="check"><input id="f-rename" type="checkbox" ${D.rename ? 'checked' : ''}> Rename file to “Artist - Title”</label>
+      </div>
+    </form>
+
+    <div class="d-sec">
+      <dl class="facts">
+        <dt>File</dt><dd>${esc(t.id)}</dd>
+        <dt>Format</dt><dd>${esc((t.codec || t.ext).toUpperCase())}${t.bitrate ? ` · ${t.bitrate} kbps` : ''} · ${(t.size / 1048576).toFixed(1)} MB</dd>
+        <dt>Length</dt><dd>${clock(t.duration)}</dd>
+      </dl>
+      <div class="row-act"><button class="btn ghost" data-act="reveal">Show in folder</button></div>
+    </div>`;
+  requestAnimationFrame(() => { drawWave(); bindWave(); });
+}
+
+function renderModal() {
+  const box = $('#modal');
+  const m = S.modal;
+  if (!m) { box.hidden = true; box.innerHTML = ''; return; }
+  box.hidden = false;
+  if (m.phase === 'working' || m.phase === 'saving') {
+    box.innerHTML = `<div class="sheet"><div class="sheet-h"><h2>${m.phase === 'working' ? 'Asking Claude' : 'Writing tags'}</h2>
+      <p>${m.phase === 'working' ? `Identifying ${plural(m.total, 'song')} from their names…` : `${m.done} of ${m.total}`}</p>
+      <div class="meter ${m.phase === 'working' && !m.done ? 'indef' : ''}"><i style="width:${m.total ? (m.done / m.total) * 100 : 0}%"></i></div></div>
+      <div class="sheet-f"><button class="btn ghost" data-act="modal-close">${m.phase === 'working' ? 'Cancel' : 'Hide'}</button></div></div>`;
+    return;
+  }
+  if (m.phase === 'error') {
+    box.innerHTML = `<div class="sheet"><div class="sheet-h"><h2>That didn’t work</h2><p class="err">${esc(m.error)}</p></div><div class="sheet-f"><button class="btn" data-act="modal-close">Close</button></div></div>`;
+    return;
+  }
+  const on = m.rows.filter((r) => r.on).length;
+  box.innerHTML = `<div class="sheet">
+    <div class="sheet-h"><h2>Review the changes</h2>
+      <p>${m.rows.length ? 'Claude matched these songs by name. Low-confidence matches are unchecked. Tempo stays measured from the audio.' : 'Claude has nothing to change. Your tags already look right.'}</p></div>
+    <div class="sheet-b">${m.rows.map((r, i) => {
+      const t = S.tracks.get(r.id);
+      return `<label class="rv"><input type="checkbox" data-act="rv" data-i="${i}" ${r.on ? 'checked' : ''}>
+        <div><div class="rv-name"><span>${esc(t?.name || r.id)}</span><span class="conf ${r.conf < 0.6 ? 'low' : ''}">${Math.round(r.conf * 100)}% sure</span></div>
+        <dl>${r.changes.map((c) => `<dt>${LABEL[c.f]}</dt><dd>${c.from ? `<s>${esc(c.from)}</s> → ` : ''}<b>${esc(c.to)}</b></dd>`).join('')}</dl></div></label>`;
+    }).join('')}</div>
+    <div class="sheet-f"><button class="btn ghost" data-act="modal-close">Cancel</button>${m.rows.length ? `<button class="btn primary" data-act="rv-apply" ${on ? '' : 'disabled'}>Write tags to ${plural(on, 'song')}</button>` : ''}</div>
+  </div>`;
+}
+
+// ------------------------------------------------------------------ events
+
+function bindUI() {
+  $('#grab').addEventListener('submit', (e) => {
+    e.preventDefault();
+    const url = $('#url').value;
+    if (enqueue(url, { format: $('#fmt').value, whole: $('#whole').checked })) {
+      $('#url').value = '';
+      toast(engine.ready() ? 'Downloading. Follow it in Downloads.' : 'Queued. It starts once yt-dlp and ffmpeg are installed (see Settings).');
+    }
+  });
+  $('#fmt').addEventListener('change', (e) => { S.config.format = e.target.value; saveConfig(); });
+  $('#whole').addEventListener('change', (e) => { S.config.wholePlaylist = e.target.checked; saveConfig(); });
+  $('#filepick').addEventListener('change', (e) => { importFiles(e.target.files); e.target.value = ''; });
+
+  document.addEventListener('click', onClick);
+  document.addEventListener('change', onChange);
+  document.addEventListener('input', onInput);
+  document.addEventListener('submit', onSubmit);
+  document.addEventListener('keydown', onKey);
+
+  const a = audio();
+  for (const ev of ['play', 'pause', 'ended']) a.addEventListener(ev, () => { if (ev === 'ended') S.playing = null; schedule(); });
+
+  // drag and drop: audio files or a YouTube link
+  let depth = 0;
+  const veil = $('#veil');
+  window.addEventListener('dragenter', (e) => { e.preventDefault(); depth++; veil.hidden = false; });
+  window.addEventListener('dragleave', () => { if (--depth <= 0) { depth = 0; veil.hidden = true; } });
+  window.addEventListener('dragover', (e) => e.preventDefault());
+  window.addEventListener('drop', (e) => {
+    e.preventDefault();
+    depth = 0; veil.hidden = true;
+    if (e.dataTransfer.files.length) return importFiles(e.dataTransfer.files);
+    const text = (e.dataTransfer.getData('text/uri-list') || e.dataTransfer.getData('text/plain') || '').split(/\s/)[0];
+    if (isYouTube(text)) { enqueue(text); toast('Downloading. Follow it in Downloads.'); }
+  });
+  window.addEventListener('resize', () => drawWave());
+}
+
+function onClick(e) {
+  const el = e.target.closest('[data-act],[data-view],[data-sort],tr[data-id]');
+  if (!el) return;
+  if (el.dataset.view) { S.view = el.dataset.view; S.selected.clear(); S.confirmTrash = S.confirmDelete = false; S.query = ''; return render(); }
+  if (el.dataset.sort) return sortBy(el.dataset.sort);
+  const act = el.dataset.act;
+  const row = el.closest('tr[data-id]');
+  const id = row?.dataset.id;
+  const t = D && S.tracks.get(D.id);
+  const job = S.jobs.find((j) => j.id === el.dataset.job);
+
+  if (!act && el.matches('tr[data-id]')) return openDetail(id);
+  switch (act) {
+    case 'sel': return toggleSelect(id, e.shiftKey, e.target.checked);
+    case 'sel-all': S.visible.forEach((x) => (e.target.checked ? S.selected.add(x) : S.selected.delete(x))); return render();
+    case 'sel-clear': S.selected.clear(); return render();
+    case 'play': return togglePlay(id);
+    case 'add-files': return $('#filepick').click();
+    case 'rescan': return scan();
+    case 'ai-sel': return aiTag([...S.selected]);
+    case 'ai-untagged': return aiTag([...S.tracks.values()].filter((x) => !x.genre || !x.artist).map((x) => x.id));
+    case 'ai-one': return aiTag([D.id]);
+    case 'bpm-sel': return queueAnalysis([...S.selected], true);
+    case 'trash-ask': S.confirmTrash = true; return render();
+    case 'trash-no': S.confirmTrash = false; return render();
+    case 'trash-yes': return trashSelected();
+    case 'pl-new': { const p = newPlaylist(); S.view = `pl:${p.id}`; render(); $('#pl-name')?.select(); return; }
+    case 'pl-remove': { const p = currentPlaylist(); p.items = p.items.filter((x) => !S.selected.has(x)); S.selected.clear(); persist(); return render(); }
+    case 'pl-bpm': { const p = currentPlaylist(); const asc = !p.bpmAsc; p.bpmAsc = asc; p.items = sortTracks(p.items.map((x) => S.tracks.get(x)).filter(Boolean), 'bpm', asc ? 1 : -1).map((x) => x.id); persist(); toast(asc ? 'Slowest to fastest' : 'Fastest to slowest'); return render(); }
+    case 'pl-export': return exportPlaylist(currentPlaylist());
+    case 'pl-delete': S.confirmDelete = true; return render();
+    case 'pl-delete-no': S.confirmDelete = false; return render();
+    case 'pl-delete-yes': S.playlists = S.playlists.filter((p) => p !== currentPlaylist()); S.view = 'library'; S.confirmDelete = false; persist(); return render();
+    case 'job-cancel': job?.cancel?.(); return;
+    case 'job-retry': if (job) enqueue(job.url, { format: job.format, whole: job.whole }); return;
+    case 'job-log': if (job) job.showLog = !job.showLog; return render();
+    case 'jobs-clear': S.jobs = S.jobs.filter((j) => ['queued', 'downloading'].includes(j.status)); return render();
+    case 'tools-install': return installTools();
+    case 'tools-update': return updateTools();
+    case 'tools-check': return checkTools();
+    case 'quick-on': return enableQuickAdd(true);
+    case 'quick-off': return disableQuickAdd();
+    case 'dir-save': return changeFolder();
+    case 'dir-open': return engine.openPath(S.config.musicDir).catch((err) => toast(err.message));
+    case 'detail-close': return closeDetail();
+    case 'reveal': return engine.showInFolder(abs(D.id)).catch((err) => toast(err.message));
+    case 'bpm-half': return setBpm(t, t.bpm / 2, 'manual');
+    case 'bpm-double': return setBpm(t, t.bpm * 2, 'manual');
+    case 'bpm-again': return queueAnalysis([D.id], true);
+    case 'tap': return tap();
+    case 'tap-use': { const v = D.tapBpm; D.tapBpm = null; D.taps = []; return setBpm(t, v, 'tap'); }
+    case 'trim-suggest': { const r = suggestTrim(D.pcm, D.rate); D.start = r.start; D.end = r.end; render(); if (r.start === 0 && r.end === D.dur) toast('No silence or noise to cut at either end.'); return; }
+    case 'trim-reset': D.start = 0; D.end = D.dur; D.fadeIn = D.fadeOut = 0; return render();
+    case 'trim-apply': return applyTrim();
+    case 'trim-restore': return restoreOriginal();
+    case 'trim-keep': return dropOriginal();
+    case 'modal-close': S.modal = null; return render();
+    case 'rv-apply': return applyAI();
+    default:
+  }
+}
+
+function onChange(e) {
+  const el = e.target;
+  if (el.id === 'pl-add' && el.value) {
+    const ids = [...S.selected];
+    if (el.value === '__new') { const p = newPlaylist(ids); S.view = `pl:${p.id}`; S.selected.clear(); render(); $('#pl-name')?.select(); return; }
+    const p = S.playlists.find((x) => x.id === el.value);
+    if (p) addToPlaylist(p, ids);
+    S.selected.clear();
+    return render();
+  }
+  if (el.id === 'fade-in' || el.id === 'fade-out') { D[el.id === 'fade-in' ? 'fadeIn' : 'fadeOut'] = +el.value; return render(); }
+  if (el.id === 'f-rename') { D.rename = el.checked; return; }
+  if (el.id === 'set-fold') { S.config.fold = el.checked; saveConfig(); return render(); }
+  if (el.dataset.act === 'rv') { S.modal.rows[+el.dataset.i].on = el.checked; return render(); }
+}
+
+function onInput(e) {
+  const el = e.target;
+  if (el.id === 'search') { S.query = el.value; return render(); }
+  if (el.id === 'pl-name') { const p = currentPlaylist(); if (p) { p.name = el.value; persist(); $('#side').innerHTML = renderSide(); } return; }
+  if (el.dataset.field && D) { D.draft[el.dataset.field] = el.value; return; }
+  if (el.id === 'set-dir') { S.dirDraft = el.value; const b = $('[data-act="dir-save"]'); if (b) b.disabled = !el.value.trim(); }
+}
+
+function onSubmit(e) {
+  if (e.target.id !== 'tags') return;
+  e.preventDefault();
+  const t = S.tracks.get(D.id);
+  Object.assign(t, D.draft);
+  saveTags(t, { rename: D.rename }).then(() => render());
+}
+
+function onKey(e) {
+  if (e.key === 'Escape') { if (S.modal && S.modal.phase !== 'saving') { S.modal = null; return render(); } if (D) return closeDetail(); }
+  const typing = /^(INPUT|SELECT|TEXTAREA)$/.test(document.activeElement?.tagName || '');
+  if (typing) return;
+  if (e.key === ' ' && (D || S.playing)) { e.preventDefault(); togglePlay(S.playing || D.id); }
+  if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'f') { e.preventDefault(); $('#search')?.focus(); }
+  if (e.key.toLowerCase() === 't' && D) tap();
+}
+
+function sortBy(key) {
+  const pl = currentPlaylist();
+  if (pl) {
+    const asc = pl.sortKey === key ? !pl.sortAsc : true;
+    Object.assign(pl, { sortKey: key, sortAsc: asc });
+    pl.items = sortTracks(pl.items.map((x) => S.tracks.get(x)).filter(Boolean), key, asc ? 1 : -1).map((x) => x.id);
+    persist();
+  } else S.sort = { key, dir: S.sort.key === key ? -S.sort.dir : key === 'added' ? -1 : 1 };
+  render();
+}
+
+function toggleSelect(id, shift, on) {
+  if (shift && S.lastClicked != null) {
+    const a = S.visible.indexOf(S.lastClicked), b = S.visible.indexOf(id);
+    if (a >= 0 && b >= 0) for (const x of S.visible.slice(Math.min(a, b), Math.max(a, b) + 1)) on ? S.selected.add(x) : S.selected.delete(x);
+  } else on ? S.selected.add(id) : S.selected.delete(id);
+  S.lastClicked = id;
+  S.confirmTrash = false;
+  render();
+}
+
+async function trashSelected() {
+  const ids = [...S.selected];
+  let n = 0;
+  for (const id of ids) {
+    try { unloadAudio(id); await engine.trash(abs(id)); forgetTrack(id); n++; }
+    catch (e) { toast(`Couldn’t move ${baseName(id)}: ${e.message}`); }
+  }
+  S.confirmTrash = false;
+  persist();
+  toast(`Moved ${plural(n, 'file')} to the trash`);
+  render();
+}
+
+async function changeFolder() {
+  const dir = engine.expand(S.dirDraft || '');
+  if (!dir) return;
+  try {
+    await fs().mkdir(`${dir}/.nippit`, { recursive: true });
+    S.config.musicDir = dir;
+    S.dirDraft = null;
+    await saveConfig();
+    closeDetail();
+    S.selected.clear();
+    await loadLibrary();
+    render();
+    scan();
+    toast('Using the new folder');
+  } catch (e) { toast(`Can’t use that folder: ${e.message}`); }
+}
+
+// ------------------------------------------------------------------ small helpers
+
+let toastTimer;
+function toast(text) {
+  const el = $('#toast');
+  el.textContent = text;
+  el.hidden = false;
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => { el.hidden = true; }, 3800);
+}
+
+function cssColor(name) {
+  const el = document.createElement('i');
+  el.style.color = `var(${name})`;
+  document.body.appendChild(el);
+  const c = getComputedStyle(el).color;
+  el.remove();
+  return c;
+}
+
+async function pool(items, size, fn) {
+  let i = 0;
+  await Promise.all(Array.from({ length: Math.min(size, items.length) }, async () => { while (i < items.length) await fn(items[i++]); }));
+}
+
+function drawIcon() {
+  const c = document.createElement('canvas');
+  c.width = c.height = 256;
+  const g = c.getContext('2d');
+  g.fillStyle = '#121212';
+  g.beginPath(); g.roundRect(8, 8, 240, 240, 56); g.fill();
+  g.strokeStyle = '#f2f1ed'; g.lineWidth = 13; g.lineJoin = 'round'; g.lineCap = 'round';
+  g.beginPath(); g.moveTo(40, 146); g.lineTo(96, 146); g.lineTo(112, 104); g.lineTo(134, 182); g.lineTo(154, 116); g.lineTo(166, 146); g.lineTo(196, 146); g.stroke();
+  g.fillStyle = '#ff4d36';
+  g.beginPath(); g.arc(214, 146, 13, 0, Math.PI * 2); g.fill();
+  return c.toDataURL('image/png');
+}
