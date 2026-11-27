@@ -143,6 +143,12 @@ export function createEngine(desktop) {
       opus: ['-f', 'bestaudio', '--audio-format', 'opus'],
       mp3: ['-f', 'bestaudio', '--audio-format', 'mp3', '--audio-quality', '0'],
     }[format] || [];
+    const listFile = `${env.tmp}/nippit-dl-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}.tsv`;
+    const pathFor = async (id) => {
+      const text = await fs.readFile(listFile, 'utf8').catch(() => '');
+      const line = text.split(/\r?\n/).reverse().find((l) => l.startsWith(`${id}\t`));
+      return line ? slash(line.slice(id.length + 1).trim()) : null;
+    };
     const args = [
       '--newline', '--progress', '--no-mtime', '--windows-filenames',
       '-x', ...fmt,
@@ -153,7 +159,12 @@ export function createEngine(desktop) {
       '--parse-metadata', 'title:(?P<artist>.+?) - (?P<title>.+)',
       '-o', `${outDir}/%(artist,uploader)s - %(title)s.%(ext)s`,
       '--progress-template', 'download:NIPPIT|%(progress.downloaded_bytes)s|%(progress.total_bytes,progress.total_bytes_estimate)s|%(info.title)s',
-      '--print', 'after_move:NIPPITFILE|%(filepath)s',
+      // Windows pipes yt-dlp's output through the console code page, which drops characters
+      // like ⧸ ｜ or Hangul from printed paths. So stdout only announces the video id, and the
+      // exact path is read from a UTF-8 file yt-dlp writes itself.
+      '--encoding', 'utf-8',
+      '--print', 'after_move:NIPPITFILE|%(id)s',
+      '--print-to-file', 'after_move:%(id)s\t%(filepath)s', listFile,
       playlist ? '--yes-playlist' : '--no-playlist',
       ...(ffdir ? ['--ffmpeg-location', ffdir] : []),
       url,
@@ -166,12 +177,20 @@ export function createEngine(desktop) {
       if ((m = /^NIPPIT\|(\S*)\|(\S*)\|(.*)$/.exec(line))) {
         const got = parseFloat(m[1]), total = parseFloat(m[2]);
         hooks.progress?.(total > 0 ? Math.min(100, (got / total) * 100) : null, m[3]);
-      } else if ((m = /^NIPPITFILE\|(.+)$/.exec(line))) hooks.file?.(slash(m[1].trim()));
+      } else if ((m = /^NIPPITFILE\|(.+)$/.exec(line))) {
+        const id = m[1].trim();
+        // give yt-dlp a moment to flush the line to the file
+        const tryRead = (left) => pathFor(id).then((p) => (p ? hooks.file?.(p) : left ? setTimeout(() => tryRead(left - 1), 300) : null));
+        tryRead(5);
+      }
       else if ((m = /Downloading item (\d+) of (\d+)/.exec(line))) hooks.item?.(+m[1], +m[2]);
       else if ((m = /^\[(ExtractAudio|EmbedThumbnail|Metadata|ThumbnailsConvertor|FixupM4a|MoveFiles)\]/.exec(line))) hooks.phase?.(m[1] === 'ExtractAudio' ? 'Converting' : 'Tagging');
       else if (/^ERROR:/.test(line)) lastError = line.replace(/^ERROR:\s*/, '');
     };
-    const promise = run(tools.ytdlp.path, args, { onLine, onSpawn: (p) => { proc = p; } }).then((r) => ({ ...r, cancelled, lastError }));
+    const promise = run(tools.ytdlp.path, args, { onLine, onSpawn: (p) => { proc = p; } }).then((r) => {
+      setTimeout(() => fs.rm(listFile, { force: true }).catch(() => {}), 5000);
+      return { ...r, cancelled, lastError };
+    });
     return { promise, cancel: () => { cancelled = true; proc?.kill('SIGTERM').catch(() => {}); } };
   }
 

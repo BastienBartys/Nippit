@@ -356,6 +356,7 @@ async function runJobs() {
     job.error = (r.lastError || r.error?.message || 'yt-dlp stopped with an error.').replace(/;?\s*please report this issue[\s\S]*$/i, '').slice(0, 280);
   }
   jobRunning = false;
+  scan(); // safety net: index anything yt-dlp saved that we didn't hear about
   if (job.status === 'done') notify(`Downloaded ${job.files.length > 1 ? plural(job.files.length, 'song') : job.title || 'your song'}`);
   schedule();
   runJobs();
