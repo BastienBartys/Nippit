@@ -1,0 +1,100 @@
+# Nippit
+
+Personal music library app: download songs and playlists from YouTube, trim intros and outros, fix tags (by hand or with Claude), measure every song's BPM, and build playlists ordered by tempo. It has one user, the repo owner, who uses it on Windows on a desktop and a laptop. A phone remote is a possible later step.
+
+Read this file before working on an issue. The README is for people; this file is for dev sessions.
+
+## How Nippit runs
+
+- Nippit is a **Claude artifact**: a static page (HTML, CSS and ES modules) hosted by Claude. The owner installs it from the Claude desktop app with "Install as app", which gives it its own window and icon.
+- In that installed window, `await window.claude.use("desktop")` returns an API for files, child processes, a global shortcut, notifications, the window and the app icon. Everywhere else (a browser, the artifact panel, the phone), the same call returns an object holding only `install`, and the page shows its install or permission screen. The API shapes come from the `desktop` capability docs; `engine.js` uses `fs`, `childProcess.spawn`, `os`, and `shell` (`openPath`, `showItemInFolder`, `trashItem`).
+- `await window.claude.use("sample")` asks Claude a question. Tagging with AI uses it, so it's free for the owner and needs no API key.
+- Declared capabilities: `desktop` and `sample`. The permissions manifest in `index.html` lists `full-access`, `shortcuts` and `notifications`. A page can only use what is declared.
+- **There's no build step, no npm, no bundler and no framework.** Don't add any. The files in the repo are exactly the files the artifact serves.
+- The external programs are yt-dlp, ffmpeg and ffprobe, which run on the owner's machine. `engine.js` finds them on PATH, in the WinGet Links folder, in Homebrew's folders, and similar places.
+
+## Files
+
+| File | Responsibility |
+| --- | --- |
+| `index.html` | Page shell, the `claude-artifacts-manifest` permissions tag, Google Fonts link |
+| `style.css` | All styles. Colours use `light-dark()` variables at the top; light and dark themes must both work |
+| `src/main.js` | Interface and state: boot and permission screens, library, detail panel (tempo, trim, tags), downloads, playlists, settings, AI review dialog, events |
+| `src/engine.js` | Everything that touches the computer: running programs, tool detection and install, yt-dlp downloads, ffprobe reads, ffmpeg tag writes, trims, PCM decoding, cover extraction, folder walk, clipboard, folder chooser |
+| `src/bpm.js` | Pure functions on mono PCM: `estimateTempo`, `foldTempo`, `waveformPeaks`, `suggestTrim`. No I/O |
+| `src/ai.js` | The tagging prompt, batching (20 per call), parsing, genre list |
+
+## Architecture in `main.js`
+
+- `S` is the app state. `render()` redraws the sidebar, main view, detail panel and modal from it as HTML strings. `schedule()` batches renders (about 120 ms). `render()` restores focus, cursor position and scroll after each redraw, so inputs must keep stable `id`s and write their value into state on `input`.
+- `D` is the state of the open detail panel, including `D.draft`, the unsaved tag edits. Don't re-render the detail panel during a waveform drag: `renderDetail` returns early while `#wave` has `data-drag`.
+- Events are delegated on `document` and routed by `data-act`, `data-view` and `data-sort` in `onClick`, `onChange`, `onInput` and `onSubmit`. To add a button, give it a `data-act` and add a `case`.
+- **Escape every value** that comes from files, tags, yt-dlp, Claude or the user with `esc()` before it goes into an HTML string (attributes included), or set it with `textContent`.
+
+## Data and files on disk
+
+```
+<music folder>              default ~/Music/Nippit; scanned recursively (5 levels, skips dot-folders)
+  YouTube/                  default downloads folder (configurable: S.config.downloadDir)
+  Imported/                 files dropped on the window
+  Playlists/                exported .m3u8
+  .nippit/library.json      track index { version: 1, tracks: [...] }
+  .nippit/playlists.json    { version: 1, playlists: [{ id, name, items: [trackId] }] }
+  .nippit/originals/        untrimmed backups (elsewhere/... for tracks outside the music folder)
+~/.nippit/config.json       { musicDir, downloadDir, format, wholePlaylist, fold, quickAdd }
+```
+
+- **Track id**: the path relative to the music folder, or the absolute path when the file is in a downloads folder outside it. Always go through `abs(id)`, `idFor(path)` and `isAbs(id)`; never build paths by hand. Playlists reference ids, so a rename must go through `renameTrack()`.
+- Track fields include `title, artist, album, year, genre, style, mood, bpm, bpmConf, bpmSource ('measured'|'tag'|'manual'|'tap'), duration, codec, bitrate, size, mtime, added`.
+- The index is the source of truth for BPM, mood and style on M4A files: ffmpeg can't write them into M4A, but it does write them into MP3 (TBPM, TXXX), FLAC, Opus and Ogg.
+- Keep the JSON formats backward compatible. If a format must change, bump `version` and migrate on load.
+
+## Rules learned the hard way
+
+- **Paths:** use forward slashes inside the app (`slash()`). Convert with `engine.native()` only for shell calls and for paths shown to the user. Windows accepts forward slashes everywhere else.
+- **Encoding:** never trust a file path or any non-ASCII text that a program prints to stdout on Windows; the console code page drops characters like `⧸`, `｜` or Hangul. yt-dlp reports finished files with `--print-to-file` into a UTF-8 file, and stdout only carries the video id. When PowerShell output can contain non-ASCII text (as in the folder chooser), the script sets `[Console]::OutputEncoding = UTF8` and is passed with `-EncodedCommand`.
+- **Running programs:** always call `childProcess.spawn` with an argument array. No shell strings. `run()` never rejects; check `code`.
+- **Writing audio files:** write to a temp file next to the original, then rename over it (`writeTags`, `trim`). Trims without fades copy the audio stream (lossless); fades re-encode. Back up the original before a trim.
+- **Never re-encode YouTube audio by default.** M4A downloads pick `bestaudio[ext=m4a]` so yt-dlp doesn't convert.
+- **Platform constraints:** `alert`, `confirm` and `prompt` don't work; build any confirmation into the page (see `confirmTrash`). `navigator.clipboard.readText()` is refused; `engine.readClipboard()` asks the OS instead. Network requests from the page are blocked, except scripts and stylesheets from the CDNs the artifact platform allows; downloads go through yt-dlp or a spawned program. Anything that asks for a permission (`permissions.request`, the first `sample` call, `globalShortcut.register`) must come from a click.
+- `desktop.window.setOptions()` must be called with exactly the same options on every load, or the window reloads in a loop.
+- Processes end when the Nippit window closes or reloads.
+- **Deleting the owner's files:** use `engine.trash()` (Recycle Bin), never `fs.rm`, and show an in-page confirmation first unless the button's label already says what it deletes.
+
+## Design and copy
+
+- Minimal, classical, quiet. Geist for the interface, Instrument Serif for titles and the big tempo number, one red accent (`--red`) for the pulse and the cut. No emoji, no new colours, no new fonts.
+- Copy: plain, short sentences in sentence case, addressed to "you". Say what happened and what to do next. Errors name the file and the reason.
+- Desktop window first (minimum 900 × 600). Below 1180 px the detail panel overlays; below 760 px the sidebar hides.
+
+## Working on an issue
+
+- Issues follow `.github/ISSUE_TEMPLATE/issue.md`. Respect **Out of scope** strictly. Treat an **Affected area** marked "(unverified)" as a guess: check the code before relying on it.
+- If an **Open question** or something you find changes the plan, comment on the issue and stop instead of guessing.
+- Commit straight to `main`; no branches. Put `Closes #N` in the commit message. One issue per commit where practical. End commit messages with the attribution lines the session asks for.
+- Update `README.md` when a change is visible to the owner, and this file when a rule or a structure changes.
+
+## Checking your work
+
+There's no test suite yet. At minimum:
+
+1. `node --check src/*.js` (one file at a time).
+2. For `bpm.js` or `engine.js` changes: run the functions in Node against real ffmpeg. The engine only needs an object shaped like the `desktop` API, and Node's `fs/promises` and `child_process` (with stdout set to utf8) can stand in for it. Generate test audio with ffmpeg's `aevalsrc` (for example a kick at a known BPM) rather than committing audio files.
+3. For interface changes: load `index.html` from a local server in headless Chrome with a fake `window.claude` that bridges `desktop` calls to Node, then click through the change and take screenshots. Check that the browser console shows no errors.
+4. Say plainly what you couldn't test. Windows-only behaviour (winget, PowerShell, the folder chooser) usually can't be tested in a Linux sandbox, so name it in the issue comment.
+
+## Shipping
+
+Pushing to GitHub does **not** update the app. The app is the published artifact:
+
+- Slug `c0006e6e-edec-47c0-87b8-ee86a115a609`: https://claude.ai/artifact/Qi8hpZEU5fzVnQRjNU4z24
+- Republish the changed files with the artifact tools: call `list_files` (or `get_artifact`) for the current version, then `publish_files` with `slug`, `base_version` and the changed files. Their `as` paths match the repo paths (`index.html`, `style.css`, `src/...`). Patch mode keeps the files you don't list.
+- Adding a capability (for example `db` for a phone remote) means calling `declare_capabilities` **before** publishing the code that uses it. The declaration replaces the whole list, so include `desktop` and `sample`.
+- If your session has no artifact tools, say so in the issue comment so the owner can publish from a claude.ai chat.
+- The owner reloads by closing and reopening Nippit. A new published version may ask for its permissions again.
+
+## Known gaps (not yet issues)
+
+- On Windows, tools are installed through winget, which can hang silently on a laptop with an old or unused winget. The proposed fix is to download yt-dlp and ffmpeg directly from their official GitHub releases into Nippit's own folder, with progress and a Cancel button.
+- Downloaded files are often named after the channel ("SMTOWN - …", "HYBE LABELS - …") and keep noise like "M⧸V" or "｜ League of Legends". Tags can be fixed with AI, but file names stay messy.
+- Nippit depends on the Claude desktop app being installed and signed in. A standalone build (Electron or Tauri) would mostly mean swapping what `engine.js` talks to.
