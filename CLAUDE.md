@@ -70,7 +70,8 @@ Read this file before working on an issue. The README is for people; this file i
 ## Working on an issue
 
 - Issues follow `.github/ISSUE_TEMPLATE/issue.md`. Respect **Out of scope** strictly. Treat an **Affected area** marked "(unverified)" as a guess: check the code before relying on it.
-- If an **Open question** or something you find changes the plan, comment on the issue and stop instead of guessing.
+- If an **Open question** or something you find changes the plan, comment on the issue, add the `needs-clarification` label, and stop instead of guessing. The issue manager (`.github/ISSUE_MANAGER.md`) answers by editing the issue body.
+- Use `gh api` (REST) for issues and comments; GitHub's GraphQL API, which `gh issue …` uses, is blocked in these sessions.
 - Commit straight to `main`; no branches. Put `Closes #N` in the commit message. One issue per commit where practical. End commit messages with the attribution lines the session asks for.
 - Update `README.md` when a change is visible to the owner, and this file when a rule or a structure changes.
 
