@@ -95,6 +95,8 @@ Pushing to GitHub does **not** update the app. The app is the published artifact
 
 ## Known gaps (not yet issues)
 
-- On Windows, tools are installed through winget, which can hang silently on a laptop with an old or unused winget. The proposed fix is to download yt-dlp and ffmpeg directly from their official GitHub releases into Nippit's own folder, with progress and a Cancel button.
+Tracked separately: #1, Windows tool install hangs when winget's download stalls (Delivery Optimization).
+
+
 - Downloaded files are often named after the channel ("SMTOWN - …", "HYBE LABELS - …") and keep noise like "M⧸V" or "｜ League of Legends". Tags can be fixed with AI, but file names stay messy.
 - Nippit depends on the Claude desktop app being installed and signed in. A standalone build (Electron or Tauri) would mostly mean swapping what `engine.js` talks to.
