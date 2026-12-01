@@ -28,6 +28,7 @@ Read this file before working on an issue. The README is for people; this file i
 
 - `S` is the app state. `render()` redraws the sidebar, main view, detail panel and modal from it as HTML strings. `schedule()` batches renders (about 120 ms). `render()` restores focus, cursor position and scroll after each redraw, so inputs must keep stable `id`s and write their value into state on `input`.
 - `D` is the state of the open detail panel, including `D.draft`, the unsaved tag edits. Don't re-render the detail panel during a waveform drag: `renderDetail` returns early while `#wave` has `data-drag`.
+- The detail panel is hidden (not closed) in Settings: `detailShown()` decides, and `D` survives. Its width is the `--detail-w` variable on `#app`; `style.css` clamps it (panel ≥ 320 px, library ≥ 420 px). The resize handle `#detail-edge` sits outside `#detail` so redraws never replace it mid-drag.
 - Events are delegated on `document` and routed by `data-act`, `data-view` and `data-sort` in `onClick`, `onChange`, `onInput` and `onSubmit`. To add a button, give it a `data-act` and add a `case`.
 - **Escape every value** that comes from files, tags, yt-dlp, Claude or the user with `esc()` before it goes into an HTML string (attributes included), or set it with `textContent`.
 
@@ -41,7 +42,7 @@ Read this file before working on an issue. The README is for people; this file i
   .nippit/library.json      track index { version: 1, tracks: [...] }
   .nippit/playlists.json    { version: 1, playlists: [{ id, name, items: [trackId] }] }
   .nippit/originals/        untrimmed backups (elsewhere/... for tracks outside the music folder)
-~/.nippit/config.json       { musicDir, downloadDir, format, wholePlaylist, fold, quickAdd }
+~/.nippit/config.json       { musicDir, downloadDir, format, wholePlaylist, fold, quickAdd, detailWidth }
 ```
 
 - **Track id**: the path relative to the music folder, or the absolute path when the file is in a downloads folder outside it. Always go through `abs(id)`, `idFor(path)` and `isAbs(id)`; never build paths by hand. Playlists reference ids, so a rename must go through `renameTrack()`.

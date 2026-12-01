@@ -13,6 +13,7 @@ const clockTenth = (s) => `${clock(s)}.${Math.floor(((+s || 0) % 1) * 10)}`;
 const plural = (n, w) => `${n} ${w}${n === 1 ? '' : 's'}`;
 const isYouTube = (t) => /^(https?:\/\/)?((www|m|music)\.)?(youtube\.com|youtu\.be)\/\S+/i.test(String(t || '').trim());
 const QUICK_KEY = 'Alt+Shift+Y';
+const DETAIL_W = 372, DETAIL_MIN = 320, LIBRARY_MIN = 420, SIDEBAR_W = 212; // keep in step with style.css
 const LABEL = { title: 'Title', artist: 'Artist', album: 'Album', year: 'Year', genre: 'Genre', style: 'Style', mood: 'Mood' };
 const ICON = {
   play: '<svg viewBox="0 0 10 10"><path d="M2 1l7 4-7 4z"/></svg>',
@@ -20,7 +21,7 @@ const ICON = {
 };
 
 const S = {
-  config: { musicDir: '', downloadDir: '', format: 'm4a', wholePlaylist: false, fold: true, quickAdd: false },
+  config: { musicDir: '', downloadDir: '', format: 'm4a', wholePlaylist: false, fold: true, quickAdd: false, detailWidth: DETAIL_W },
   tracks: new Map(),
   playlists: [],
   view: 'library',
@@ -130,6 +131,7 @@ const shown = (path) => engine.native(path);
 async function loadConfig() {
   try { Object.assign(S.config, JSON.parse(await fs().readFile(configPath(), 'utf8'))); } catch {}
   S.config.musicDir = engine.expand(S.config.musicDir || '~/Music/Nippit');
+  setDetailWidth(S.config.detailWidth);
   await fs().mkdir(`${S.config.musicDir}/.nippit`, { recursive: true }).catch(() => {});
   $('#fmt').value = S.config.format;
   $('#whole').checked = !!S.config.wholePlaylist;
@@ -522,6 +524,51 @@ function closeDetail() {
   if (D?.cover) URL.revokeObjectURL(D.cover);
   D = null;
   render();
+}
+
+// Settings has nothing to do with the open song, so the panel steps aside there.
+// D stays as it is (draft tags, trim, fades) and comes back with the library.
+const detailShown = () => !!(D && S.tracks.has(D.id) && S.view !== 'settings');
+
+// ---- resizing the panel by its left edge (only where it sits beside the library: 1180px and up).
+// The width lives in a CSS variable on #app; style.css clamps it to the window, so a narrow window
+// shrinks the panel and a wider one brings back the saved width without any code here.
+
+function setDetailWidth(w) {
+  w = Math.round(Math.max(DETAIL_MIN, +w || DETAIL_W));
+  S.config.detailWidth = w;
+  $('#app').style.setProperty('--detail-w', `${w}px`);
+}
+
+function bindDetailEdge() {
+  const edge = $('#detail-edge');
+  let frame = 0;
+  const redraw = () => { if (!frame) frame = requestAnimationFrame(() => { frame = 0; drawWave(); }); };
+  edge.addEventListener('pointerdown', (e) => {
+    if (e.button !== 0) return;
+    e.preventDefault();
+    edge.setPointerCapture(e.pointerId);
+    edge.classList.add('dragging');
+    document.body.classList.add('resizing');
+    const max = () => window.innerWidth - SIDEBAR_W - LIBRARY_MIN;
+    const move = (ev) => {
+      setDetailWidth(Math.min(max(), window.innerWidth - ev.clientX));
+      redraw();
+    };
+    const up = () => {
+      edge.removeEventListener('pointermove', move);
+      edge.removeEventListener('pointerup', up);
+      edge.removeEventListener('pointercancel', up);
+      edge.classList.remove('dragging');
+      document.body.classList.remove('resizing');
+      saveConfig();
+      redraw();
+    };
+    edge.addEventListener('pointermove', move);
+    edge.addEventListener('pointerup', up);
+    edge.addEventListener('pointercancel', up);
+  });
+  edge.addEventListener('dblclick', () => { setDetailWidth(DETAIL_W); saveConfig(); redraw(); });
 }
 
 async function applyTrim() {
@@ -1000,7 +1047,7 @@ function renderSettings() {
 
 function renderDetail() {
   const box = $('#detail');
-  const t = D && S.tracks.get(D.id);
+  const t = detailShown() && S.tracks.get(D.id);
   $('#app').classList.toggle('has-detail', !!t);
   if (!t) { box.hidden = true; box.innerHTML = ''; return; }
   if (box.querySelector('#wave')?.dataset.drag) return; // don't redraw mid-drag
@@ -1139,6 +1186,7 @@ function bindUI() {
     if (isYouTube(text)) { enqueue(text); toast('Downloading. Follow it in Downloads.'); }
   });
   window.addEventListener('resize', () => drawWave());
+  bindDetailEdge();
   // coming back to Nippit: pick up anything added or removed in the folders meanwhile
   window.addEventListener('focus', () => { if (Date.now() - lastScan > 15000) scan(); });
 }
@@ -1242,12 +1290,13 @@ function onSubmit(e) {
 }
 
 function onKey(e) {
-  if (e.key === 'Escape') { if (S.modal && S.modal.phase !== 'saving') { S.modal = null; return render(); } if (D) return closeDetail(); }
+  const shown = detailShown();
+  if (e.key === 'Escape') { if (S.modal && S.modal.phase !== 'saving') { S.modal = null; return render(); } if (shown) return closeDetail(); }
   const typing = /^(INPUT|SELECT|TEXTAREA)$/.test(document.activeElement?.tagName || '');
   if (typing) return;
-  if (e.key === ' ' && (D || S.playing)) { e.preventDefault(); togglePlay(S.playing || D.id); }
+  if (e.key === ' ' && (shown || S.playing)) { e.preventDefault(); togglePlay(S.playing || D.id); }
   if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'f') { e.preventDefault(); $('#search')?.focus(); }
-  if (e.key.toLowerCase() === 't' && D) tap();
+  if (e.key.toLowerCase() === 't' && shown) tap();
 }
 
 function sortBy(key) {

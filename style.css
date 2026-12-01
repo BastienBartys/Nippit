@@ -61,8 +61,18 @@ input[type=checkbox] { accent-color: var(--red); width: 15px; height: 15px; marg
 .gate-actions { display: flex; gap: 10px; margin-bottom: 12px }
 
 /* shell */
-.app { display: grid; grid-template-columns: 212px minmax(0, 1fr); grid-template-rows: 56px minmax(0, 1fr); height: 100vh }
-.app.has-detail { grid-template-columns: 212px minmax(0, 1fr) 372px }
+.app {
+  display: grid; grid-template-columns: 212px minmax(0, 1fr); grid-template-rows: 56px minmax(0, 1fr); height: 100vh; position: relative;
+  /* the panel's width: what you dragged it to, at least 320px, and never leaving the library under 420px */
+  --detail-eff: clamp(320px, var(--detail-w, 372px), calc(100vw - 212px - 420px));
+}
+.app.has-detail { grid-template-columns: 212px minmax(0, 1fr) var(--detail-eff) }
+.detail-edge { display: none; position: absolute; top: 56px; bottom: 0; right: calc(var(--detail-eff) - 4px); width: 8px; z-index: 5; cursor: ew-resize; touch-action: none }
+.app.has-detail .detail-edge { display: block }
+.detail-edge::after { content: ""; position: absolute; top: 0; bottom: 0; left: 3px; width: 2px; background: transparent; transition: background .15s }
+.detail-edge:hover::after { background: var(--line-2) }
+.detail-edge.dragging::after { background: var(--mute) }
+body.resizing { cursor: ew-resize; user-select: none }
 .top {
   grid-column: 1 / -1; display: flex; align-items: center; gap: 16px; padding: 0 16px;
   border-bottom: 1px solid var(--line); app-region: drag; -webkit-app-region: drag;
@@ -213,6 +223,7 @@ pre.log { margin: 10px 0 0; max-height: 220px; overflow: auto; background: var(-
 @media (max-width: 1180px) {
   .app.has-detail { grid-template-columns: 212px minmax(0, 1fr) }
   .detail { position: fixed; right: 0; top: 56px; bottom: 0; width: min(380px, 92vw); z-index: 20; box-shadow: var(--shadow) }
+  .app.has-detail .detail-edge { display: none }
 }
 @media (max-width: 760px) {
   .app, .app.has-detail { grid-template-columns: minmax(0, 1fr) }
@@ -220,7 +231,7 @@ pre.log { margin: 10px 0 0; max-height: 220px; overflow: auto; background: var(-
   .brand { width: auto }
   .grab .check { display: none }
 }
-@media (prefers-reduced-motion: reduce) { .status .dot, .meter.indef i { animation: none } .meter i { transition: none } }
+@media (prefers-reduced-motion: reduce) { .status .dot, .meter.indef i { animation: none } .meter i, .detail-edge::after { transition: none } }
 .spin { animation: spin 0.9s linear infinite }
 @keyframes spin { to { transform: rotate(360deg) } }
 @media (prefers-reduced-motion: reduce) { .spin { animation: none } }
