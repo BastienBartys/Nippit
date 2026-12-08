@@ -11,7 +11,7 @@ Read this file before working on an issue. The README is for people; this file i
 - `await window.claude.use("sample")` asks Claude a question. Tagging with AI uses it, so it's free for the owner and needs no API key.
 - Declared capabilities: `desktop` and `sample`. The permissions manifest in `index.html` lists `full-access`, `shortcuts` and `notifications`. A page can only use what is declared.
 - **There's no build step, no npm, no bundler and no framework.** Don't add any. The files in the repo are exactly the files the artifact serves.
-- The external programs are yt-dlp, ffmpeg and ffprobe, which run on the owner's machine. `engine.js` finds them on PATH, in the WinGet Links folder, in Homebrew's folders, and similar places.
+- The external programs are yt-dlp, ffmpeg and ffprobe, which run on the owner's machine. `engine.js` finds them on PATH, in the WinGet Links folder, in Homebrew's folders, and similar places. On Windows, "Install missing tools" doesn't use winget (its Delivery Optimization downloads can stall forever, #1): it downloads from the official GitHub releases with Windows' own `curl.exe`, checks SHA-256 with `certutil`, unpacks with Windows' `tar.exe`, and saves to `%LOCALAPPDATA%\Nippit\bin`, which `candidates()` checks last. It calls these by their `System32` path because Git's `tar` can't read zips.
 
 ## Files
 
@@ -43,6 +43,8 @@ Read this file before working on an issue. The README is for people; this file i
   .nippit/playlists.json    { version: 1, playlists: [{ id, name, items: [trackId] }] }
   .nippit/originals/        untrimmed backups (elsewhere/... for tracks outside the music folder)
 ~/.nippit/config.json       { musicDir, downloadDir, format, wholePlaylist, fold, quickAdd, detailWidth }
+%LOCALAPPDATA%/Nippit/bin   Windows: yt-dlp.exe, ffmpeg.exe, ffprobe.exe installed by Nippit
+%LOCALAPPDATA%/Nippit/download   Windows: install scratch space, emptied before and after each install
 ```
 
 - **Track id**: the path relative to the music folder, or the absolute path when the file is in a downloads folder outside it. Always go through `abs(id)`, `idFor(path)` and `isAbs(id)`; never build paths by hand. Playlists reference ids, so a rename must go through `renameTrack()`.
@@ -96,9 +98,6 @@ Pushing to GitHub does **not** update the app. The app is the published artifact
 - The owner reloads by closing and reopening Nippit. A new published version may ask for its permissions again.
 
 ## Known gaps (not yet issues)
-
-Tracked separately: #1, Windows tool install hangs when winget's download stalls (Delivery Optimization).
-
 
 - Downloaded files are often named after the channel ("SMTOWN - …", "HYBE LABELS - …") and keep noise like "M⧸V" or "｜ League of Legends". Tags can be fixed with AI, but file names stay messy.
 - Nippit depends on the Claude desktop app being installed and signed in. A standalone build (Electron or Tauri) would mostly mean swapping what `engine.js` talks to.

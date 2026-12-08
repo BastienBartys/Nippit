@@ -26,7 +26,7 @@ Nippit is a Claude artifact you install as a desktop app from the Claude desktop
   .nippit/      library.json, playlists.json, originals/ (untrimmed backups)
 ```
 
-The index is plain JSON inside your music folder, so it moves with your music. Settings live in `~/.nippit/config.json`.
+The index is plain JSON inside your music folder, so it moves with your music. Settings live in `~/.nippit/config.json`. On Windows, the yt-dlp and ffmpeg that Nippit installs itself live in `%LOCALAPPDATA%\Nippit\bin`.
 
 ## Code
 
@@ -43,6 +43,8 @@ The artifact declares two capabilities: `desktop` (files, processes, global shor
 
 ## Notes
 
-- First launch: if yt-dlp or ffmpeg is missing, **Settings → Install missing tools** runs `winget` (Windows) or `brew` (macOS). yt-dlp updates itself every time Nippit opens, because YouTube changes often break older versions.
+- First launch: if yt-dlp or ffmpeg is missing, **Settings → Install missing tools** installs them. yt-dlp updates itself every time Nippit opens, because YouTube changes often break older versions.
+  - **Windows:** Nippit downloads `yt-dlp.exe` from [yt-dlp's releases](https://github.com/yt-dlp/yt-dlp/releases) and ffmpeg with ffprobe from [yt-dlp/FFmpeg-Builds](https://github.com/yt-dlp/FFmpeg-Builds/releases) (about 200 MB), using the `curl.exe` that comes with Windows. It checks each file against the SHA-256 checksums the release publishes and saves the programs in `%LOCALAPPDATA%\Nippit\bin`. It doesn't use winget and doesn't change any Windows or winget settings. The tools card shows progress. If no data arrives for 60 seconds, the download stops and tells you which tool stalled, with **Try again**. **Cancel** stops the install and removes partial files. Tools you already installed with winget, Scoop, Chocolatey or on your PATH are still found and used.
+  - **macOS:** `brew`.
 - BPM and mood are written into MP3, FLAC and Opus tags. M4A has no standard place for them that ffmpeg can write, so for M4A files they live in Nippit's index.
 - Downloading from YouTube goes against YouTube's terms of service. This is a personal tool for your own listening.

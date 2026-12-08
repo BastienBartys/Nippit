@@ -35,6 +35,9 @@ const S = {
   scanning: false,
   toolsBusy: false,
   toolLog: [],
+  toolStep: null,   // { tool, phase: 'download'|'verify'|'unpack', got, total } while installing
+  toolCancel: null, // stops the running install, where it can be stopped
+  toolNote: null,   // { text, error } after an install that didn't finish
   quickAddOn: false,
   confirmTrash: false,
   confirmDelete: false,
@@ -400,15 +403,33 @@ async function checkTools() {
 }
 
 async function installTools() {
+  if (S.toolsBusy) return;
   S.toolsBusy = true;
   S.toolLog = [];
+  S.toolNote = null;
+  S.toolStep = null;
+  const task = engine.install({
+    line: (line) => { S.toolLog.push(line.replace(/\x1b\[[0-9;]*[A-Za-z]/g, '')); if (S.toolLog.length > 300) S.toolLog.shift(); schedule(); },
+    progress: (step) => { S.toolStep = step; schedule(); },
+  });
+  S.toolCancel = task.cancel;
   render();
-  const r = await engine.install((line) => { S.toolLog.push(line.replace(/\x1b\[[0-9;]*[A-Za-z]/g, '')); if (S.toolLog.length > 300) S.toolLog.shift(); schedule(); });
-  if (r?.message) S.toolLog.push(r.message);
+  const r = await task.promise;
   S.toolsBusy = false;
+  S.toolCancel = null;
+  S.toolStep = null;
+  if (r.cancelled) S.toolNote = { text: 'Install cancelled. Nothing was left behind.', error: false };
+  else if (!r.ok) S.toolNote = { text: r.message || 'Some tools are still missing. See the log below.', error: true };
   await checkTools();
-  toast(engine.ready() ? 'yt-dlp and ffmpeg are ready.' : 'Some tools are still missing. See the log in Settings.');
-  if (engine.ready()) scan();
+  toast(r.cancelled ? 'Install cancelled.' : engine.ready() ? 'yt-dlp and ffmpeg are ready.' : `Couldn’t install ${r.tool || 'the tools'}. See the message in the tools card.`);
+}
+
+function cancelInstall() {
+  if (!S.toolCancel) return;
+  S.toolCancel();
+  S.toolCancel = null;
+  S.toolStep = { ...(S.toolStep || {}), phase: 'cancel' };
+  render();
 }
 
 async function updateTools() {
@@ -993,12 +1014,33 @@ function toolsCard() {
     <h3>yt-dlp and ffmpeg</h3>
     <p>Nippit uses yt-dlp to download and ffmpeg to convert, tag and trim. ${engine.ready() ? 'yt-dlp updates itself each time Nippit opens.' : 'Install them once and Nippit takes care of the rest.'}</p>
     <dl class="tools">${row('yt-dlp', tl.ytdlp)}${row('ffmpeg', tl.ffmpeg)}${row('ffprobe', tl.ffprobe)}</dl>
+    ${S.toolsBusy && S.toolStep ? toolProgress(S.toolStep) : ''}
+    ${!S.toolsBusy && S.toolNote && !engine.ready() ? `<p class="tool-note ${S.toolNote.error ? 'err' : ''}" role="alert">${esc(S.toolNote.text)}</p>` : ''}
     <div class="line">
-      ${engine.ready() ? '' : `<button class="btn primary" data-act="tools-install" ${S.toolsBusy ? 'disabled' : ''}>${S.toolsBusy ? 'Installing…' : 'Install missing tools'}</button>`}
+      ${S.toolsBusy && S.toolCancel ? '<button class="btn" data-act="tools-cancel">Cancel</button>'
+        : engine.ready() ? '' : `<button class="btn primary" data-act="tools-install" ${S.toolsBusy ? 'disabled' : ''}>${S.toolsBusy ? 'Installing…' : S.toolNote ? 'Try again' : 'Install missing tools'}</button>`}
       ${tl.ytdlp ? `<button class="btn" data-act="tools-update" ${S.toolsBusy ? 'disabled' : ''}>Update yt-dlp</button>` : ''}
       <button class="btn ghost" data-act="tools-check" ${S.toolsBusy ? 'disabled' : ''}>Check again</button>
     </div>
     ${S.toolLog.length ? `<pre class="log">${esc(S.toolLog.slice(-120).join('\n'))}</pre>` : ''}
+  </div>`;
+}
+
+// "Downloading ffmpeg · 23.6 MB of 197 MB · 12%"
+function toolProgress(st) {
+  const mb = (b) => `${(b / 1048576).toFixed(b < 10 * 1048576 ? 1 : 0)} MB`;
+  const pct = st.phase === 'download' && st.total > 0 ? Math.min(100, (st.got / st.total) * 100) : null;
+  const text = {
+    download: !st.got ? `Connecting to download ${st.tool}…`
+      : st.total > 0 ? `Downloading ${st.tool} · ${mb(st.got)} of ${mb(st.total)} · ${Math.floor(pct)}%`
+      : `Downloading ${st.tool} · ${mb(st.got)}`,
+    verify: `Checking the ${st.tool} download…`,
+    unpack: `Unpacking ${st.tool}…`,
+    cancel: 'Cancelling…',
+  }[st.phase] || 'Installing…';
+  return `<div class="tool-progress" role="status">
+    <div class="meter ${pct == null ? 'indef' : ''}"><i style="width:${pct ?? 0}%"></i></div>
+    <div class="job-s">${esc(text)}</div>
   </div>`;
 }
 
@@ -1229,6 +1271,7 @@ function onClick(e) {
     case 'job-log': if (job) job.showLog = !job.showLog; return render();
     case 'jobs-clear': S.jobs = S.jobs.filter((j) => ['queued', 'downloading'].includes(j.status)); return render();
     case 'tools-install': return installTools();
+    case 'tools-cancel': return cancelInstall();
     case 'tools-update': return updateTools();
     case 'tools-check': return checkTools();
     case 'quick-on': return enableQuickAdd(true);

@@ -72,9 +72,13 @@ export function createEngine(desktop) {
 
   // ---------- tools
 
+  // On Windows, Nippit installs missing tools here itself (see installWindows).
+  const nippitDir = () => `${env.home}/AppData/Local/Nippit`;
+  const binDir = () => `${nippitDir()}/bin`;
+
   function candidates(name) {
     const h = env.home;
-    if (win()) return [name, `${h}/AppData/Local/Microsoft/WinGet/Links/${name}.exe`, `${h}/scoop/shims/${name}.exe`, `C:/ProgramData/chocolatey/bin/${name}.exe`];
+    if (win()) return [name, `${h}/AppData/Local/Microsoft/WinGet/Links/${name}.exe`, `${h}/scoop/shims/${name}.exe`, `C:/ProgramData/chocolatey/bin/${name}.exe`, `${binDir()}/${name}.exe`];
     if (env.platform === 'darwin') return [`/opt/homebrew/bin/${name}`, `/usr/local/bin/${name}`, name, `${h}/.local/bin/${name}`];
     return [name, `/usr/local/bin/${name}`, `/usr/bin/${name}`, `${h}/.local/bin/${name}`];
   }
@@ -100,23 +104,190 @@ export function createEngine(desktop) {
     return null;
   }
 
-  /** Installs whatever is missing with the system's package manager. */
-  async function install(onLine) {
+  /**
+   * Installs whatever is missing. Returns { promise, cancel }; cancel is null where
+   * the install can't be stopped (Homebrew). The promise resolves
+   * { ok, message?, tool?, stalled?, cancelled? }.
+   * hooks: line(text) · progress({ tool, phase: 'download'|'verify'|'unpack', got, total })
+   */
+  function install(hooks = {}) {
     if (win()) {
-      const flags = ['-e', '--accept-source-agreements', '--accept-package-agreements', '--disable-interactivity'];
-      if (!tools.ytdlp) await run('winget', ['install', '--id', 'yt-dlp.yt-dlp', ...flags], { onLine });
-      await detect();
-      if (!tools.ffmpeg || !tools.ffprobe) await run('winget', ['install', '--id', 'Gyan.FFmpeg', ...flags], { onLine });
-    } else if (env.platform === 'darwin') {
-      const brew = await findBrew();
-      if (!brew) return { ok: false, message: 'Homebrew is needed to install yt-dlp and ffmpeg on a Mac. Install it from https://brew.sh, then press "Install missing tools" again.' };
-      const pkgs = [!tools.ytdlp && 'yt-dlp', !(tools.ffmpeg && tools.ffprobe) && 'ffmpeg'].filter(Boolean);
-      if (pkgs.length) await run(brew, ['install', ...pkgs], { onLine });
-    } else {
-      return { ok: false, message: 'On Linux, install them with your package manager, for example: sudo apt install ffmpeg && pipx install yt-dlp' };
+      const task = { proc: null, cancelled: false };
+      const promise = installWindows(task, hooks).then(async (r) => { await detect(); return { ...r, ok: r.ok && ready() }; });
+      return { promise, cancel: () => { task.cancelled = true; task.proc?.kill('SIGTERM').catch(() => {}); } };
     }
-    await detect();
-    return { ok: ready() };
+    const promise = (async () => {
+      if (env.platform === 'darwin') {
+        const brew = await findBrew();
+        if (!brew) return { ok: false, message: 'Homebrew is needed to install yt-dlp and ffmpeg on a Mac. Install it from https://brew.sh, then press "Install missing tools" again.' };
+        const pkgs = [!tools.ytdlp && 'yt-dlp', !(tools.ffmpeg && tools.ffprobe) && 'ffmpeg'].filter(Boolean);
+        if (pkgs.length) await run(brew, ['install', ...pkgs], { onLine: hooks.line });
+      } else {
+        return { ok: false, message: 'On Linux, install them with your package manager, for example: sudo apt install ffmpeg && pipx install yt-dlp' };
+      }
+      await detect();
+      return { ok: ready() };
+    })();
+    return { promise, cancel: null };
+  }
+
+  // Windows: download straight from the official GitHub releases with the curl.exe that
+  // ships with Windows. winget isn't used: its downloads go through Delivery Optimization,
+  // which can stall forever (issue #1). Nothing here changes winget or system settings.
+  const STALL_SECONDS = 60;
+  const winSources = (arm) => ({
+    ytdlp: {
+      name: 'yt-dlp',
+      asset: arm ? 'yt-dlp_arm64.exe' : 'yt-dlp.exe',
+      base: 'https://github.com/yt-dlp/yt-dlp/releases/latest/download/',
+      sums: 'SHA2-256SUMS',
+    },
+    ffmpeg: {
+      name: 'ffmpeg',
+      // the builds yt-dlp recommends; the zip holds <asset name>/bin/ffmpeg.exe and ffprobe.exe
+      asset: `ffmpeg-master-latest-${arm ? 'winarm64' : 'win64'}-gpl.zip`,
+      base: 'https://github.com/yt-dlp/FFmpeg-Builds/releases/download/latest/',
+      sums: 'checksums.sha256',
+    },
+  });
+  // Prefer Windows' own curl, tar and certutil: Git's tar, if first on PATH, can't read zips.
+  async function sysExe(name) {
+    const p = `C:/Windows/System32/${name}.exe`;
+    return (await fs.exists(p).catch(() => false)) ? p : `${name}.exe`;
+  }
+  class InstallError extends Error {
+    constructor(message, extra = {}) { super(message); Object.assign(this, extra); }
+  }
+  const pause = (ms) => new Promise((r) => setTimeout(r, ms));
+  // A killed process can hold its file for a moment after it exits.
+  async function removeDir(dir) {
+    for (let i = 0; i < 6; i++) {
+      try { await fs.rm(dir, { recursive: true, force: true }); return true; } catch { await pause(500); }
+    }
+    return false;
+  }
+  const UNITS = { k: 1024, M: 1024 ** 2, G: 1024 ** 3, T: 1024 ** 4 };
+  const bytesOf = (s) => { const m = /^([\d.]+)([kMGT]?)$/.exec(s); return m ? parseFloat(m[1]) * (UNITS[m[2]] || 1) : 0; };
+
+  /** Downloads url to dest with curl. Rejects with an InstallError naming the tool. */
+  async function fetchTo(url, dest, tool, task, hooks, { quiet = false } = {}) {
+    if (task.cancelled) throw new InstallError('Install cancelled.', { cancelled: true });
+    const curl = await sysExe('curl');
+    const args = [
+      '--location', '--fail', '--show-error',
+      '--proto', '=https', '--proto-redir', '=https',
+      '--connect-timeout', '30',
+      // curl gives up by itself if less than 1 byte a second arrives for 60 seconds
+      '--speed-limit', '1', '--speed-time', String(STALL_SECONDS),
+      '--output', native(dest), url,
+    ];
+    let got = 0, total = 0, last = Date.now(), stalled = false, curlError = '';
+    const onLine = (line) => {
+      // progress meter: "  12  197M   12 23.6M    0     0  10.2M      0  0:00:19 ..."
+      const m = /^\s*\d+\s+([\d.]+[kMGT]?)\s+\d+\s+([\d.]+[kMGT]?)\s/.exec(line);
+      if (m) {
+        const g = bytesOf(m[2]);
+        if (g !== got) { got = g; last = Date.now(); }
+        total = bytesOf(m[1]);
+        if (!quiet) hooks.progress?.({ tool, phase: 'download', got, total });
+      }
+      // the error can arrive on the same line as the last progress update
+      const e = /curl: \(\d+\)\s*(.*)$/.exec(line);
+      if (e) curlError = e[1].trim();
+    };
+    // backstop in case curl itself hangs without timing out
+    const watch = setInterval(() => {
+      if (Date.now() - last > (STALL_SECONDS + 5) * 1000) { stalled = true; task.proc?.kill('SIGTERM').catch(() => {}); }
+    }, 2000);
+    if (!quiet) hooks.progress?.({ tool, phase: 'download', got: 0, total: 0 });
+    hooks.line?.(`Downloading ${url}`);
+    const r = await run(curl, args, { onLine, onSpawn: (p) => { task.proc = p; } });
+    clearInterval(watch);
+    task.proc = null;
+    if (task.cancelled) throw new InstallError('Install cancelled.', { cancelled: true });
+    if (r.code === 0) return;
+    if (r.code === -1 && !curlError) throw new InstallError(`Nippit downloads ${tool} with curl.exe, which comes with Windows 10 and 11, but couldn’t run it (${r.error?.message || 'not found'}).`, { tool });
+    // 28 is curl's timeout: --speed-limit/--speed-time, unless it never connected
+    if (stalled || /too slow/i.test(curlError) || (r.code === 28 && !/connect|resolv/i.test(curlError))) {
+      throw new InstallError(`The ${tool} download stalled: no data arrived for ${STALL_SECONDS} seconds. Check your internet connection, then try again.`, { tool, stalled: true });
+    }
+    const reason = (curlError || `curl stopped with code ${r.code}`).replace(/\.$/, '');
+    throw new InstallError(`The ${tool} download failed: ${reason}. Check your internet connection, then try again.`, { tool });
+  }
+
+  /** SHA-256 of a file, through certutil so a 200 MB zip never passes through the page. */
+  async function sha256(path) {
+    const r = await run(await sysExe('certutil'), ['-hashfile', native(path), 'SHA256'], { timeout: 120000 });
+    // certutil prints the hex on its own line; older versions space the bytes out
+    const line = r.stdout.split(/\r?\n/).map((l) => l.replace(/\s+/g, '')).find((l) => /^[0-9a-f]{64}$/i.test(l));
+    return r.code === 0 && line ? line.toLowerCase() : null;
+  }
+  async function verify(file, sumsFile, asset, tool, task, hooks) {
+    hooks.progress?.({ tool, phase: 'verify' });
+    const sums = await fs.readFile(sumsFile, 'utf8').catch(() => '');
+    const want = sums.split(/\r?\n/).map((l) => /^([0-9a-f]{64})\s+\*?(.+)$/i.exec(l.trim())).find((m) => m && m[2] === asset)?.[1]?.toLowerCase();
+    if (!want) throw new InstallError(`Couldn’t check the ${tool} download: its checksum isn’t listed on GitHub. Try again in a few minutes.`, { tool });
+    const have = await sha256(file);
+    if (!have) throw new InstallError(`Couldn’t check the ${tool} download: Windows’ certutil didn’t give a checksum. Try again.`, { tool });
+    if (task.cancelled) throw new InstallError('Install cancelled.', { cancelled: true });
+    if (have !== want) throw new InstallError(`The ${tool} download was damaged: its checksum doesn’t match the one GitHub publishes. Try again.`, { tool });
+    hooks.line?.(`${asset}: checksum OK`);
+  }
+  async function place(from, name, tool) {
+    const to = `${binDir()}/${name}`;
+    try {
+      await fs.rm(to, { force: true });
+      await fs.rename(from, to);
+    } catch (e) {
+      throw new InstallError(`Couldn’t save ${name} to ${native(binDir())}: ${e.message}. If ${tool} is running, close it and try again.`, { tool });
+    }
+  }
+
+  async function installWindows(task, hooks) {
+    const work = `${nippitDir()}/download`;
+    const arch = await os.arch().catch(() => 'x64');
+    const src = winSources(arch === 'arm64');
+    try {
+      // leftovers from a cancelled or interrupted install
+      await removeDir(work);
+      await fs.mkdir(work, { recursive: true });
+      await fs.mkdir(binDir(), { recursive: true });
+      if (!tools.ytdlp) {
+        const s = src.ytdlp, file = `${work}/yt-dlp.exe`, sums = `${work}/yt-dlp.sums`;
+        await fetchTo(s.base + s.sums, sums, s.name, task, hooks, { quiet: true });
+        await fetchTo(s.base + s.asset, file, s.name, task, hooks);
+        await verify(file, sums, s.asset, s.name, task, hooks);
+        await place(file, 'yt-dlp.exe', s.name);
+        hooks.line?.(`yt-dlp saved to ${native(binDir())}`);
+        tools.ytdlp = await locate('yt-dlp', '--version'); // shows Ready while ffmpeg downloads
+      }
+      if (!tools.ffmpeg || !tools.ffprobe) {
+        const s = src.ffmpeg, zip = `${work}/ffmpeg.zip`, sums = `${work}/ffmpeg.sums`, out = `${work}/ffmpeg`;
+        await fetchTo(s.base + s.sums, sums, s.name, task, hooks, { quiet: true });
+        await fetchTo(s.base + s.asset, zip, s.name, task, hooks);
+        await verify(zip, sums, s.asset, s.name, task, hooks);
+        if (task.cancelled) throw new InstallError('Install cancelled.', { cancelled: true });
+        hooks.progress?.({ tool: s.name, phase: 'unpack' });
+        await fs.mkdir(out, { recursive: true });
+        const folder = s.asset.replace(/\.zip$/, '');
+        // Windows' tar.exe (bsdtar) reads zip files
+        const r = await run(await sysExe('tar'), ['-xf', native(zip), '-C', native(out), `${folder}/bin/ffmpeg.exe`, `${folder}/bin/ffprobe.exe`], { onSpawn: (p) => { task.proc = p; }, timeout: 300000 });
+        task.proc = null;
+        if (task.cancelled) throw new InstallError('Install cancelled.', { cancelled: true });
+        if (r.code !== 0) throw new InstallError(`Couldn’t unpack ffmpeg: ${(r.stderr.trim().split(/\r?\n/).pop() || `tar stopped with code ${r.code}`).replace(/\.$/, '')}. Try again.`, { tool: 'ffmpeg' });
+        await place(`${out}/${folder}/bin/ffmpeg.exe`, 'ffmpeg.exe', 'ffmpeg');
+        await place(`${out}/${folder}/bin/ffprobe.exe`, 'ffprobe.exe', 'ffmpeg');
+        hooks.line?.(`ffmpeg and ffprobe saved to ${native(binDir())}`);
+      }
+      return { ok: true };
+    } catch (e) {
+      if (!(e instanceof InstallError)) e = new InstallError(`Couldn’t install the tools: ${e.message}`);
+      hooks.line?.(e.message);
+      return { ok: false, message: e.message, tool: e.tool, stalled: !!e.stalled, cancelled: !!e.cancelled };
+    } finally {
+      task.proc = null;
+      await removeDir(work);
+    }
   }
 
   /** yt-dlp breaks when YouTube changes things; keep it current. */
