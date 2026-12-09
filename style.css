@@ -230,6 +230,14 @@ pre.log { margin: 10px 0 0; max-height: 220px; overflow: auto; background: var(-
 .rv dl { display: grid; grid-template-columns: 64px minmax(0, 1fr); gap: 2px 10px; margin: 6px 0 0; font-size: 13px }
 .rv dt { color: var(--mute) } .rv dd { margin: 0 }
 .rv s { color: var(--mute) }
+.rv-opt { margin-top: 12px; color: var(--ink); font-size: 14px }
+.rv-file { overflow-wrap: anywhere }
+.rv-file b { font-weight: 500 }
+.rv-why { margin: 4px 0 0 }
+.rv.off { cursor: default }
+.rv.off .rv-file { color: var(--mute) }
+.problems { margin: 6px 0 0; padding-left: 18px; font-size: 13px; overflow-wrap: anywhere }
+.problems li { margin: 2px 0 }
 .toast { position: fixed; left: 50%; bottom: 22px; transform: translateX(-50%); z-index: 50; background: var(--ink); color: var(--bg); padding: 10px 16px; border-radius: 10px; box-shadow: var(--shadow); font-size: 14px; max-width: min(560px, 90vw) }
 
 @media (max-width: 1180px) {

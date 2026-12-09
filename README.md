@@ -13,7 +13,7 @@ Nippit is a Claude artifact you install as a desktop app from the Claude desktop
 - **Tempo**: BPM is measured from the audio for every song. You can halve, double, tap it in, or measure again. Half and double time can sort together (70 next to 140), marked ½×.
 - **Song panel**: click a song to open its panel on the right. Drag its left edge to make it wider or narrower (double-click the edge to reset); Nippit remembers the width. It steps aside in Settings and comes back as you left it.
 - **Trim**: a waveform with draggable start and end. "Find the music" skips silence and noise at both ends. Cuts without fades copy the audio untouched; fades re-encode at high quality. The original is kept until you remove it.
-- **Tags**: edit title, artist, album, year, genre, style and mood, and optionally rename the file to "Artist - Title". "Tag with AI" sends song names and existing tags (never audio) to Claude and shows every change for review before writing.
+- **Tags**: edit title, artist, album, year, genre, style and mood, and optionally rename the file to "Artist - Title". "Tag with AI" sends song names and existing tags (never audio) to Claude and shows every change for review before writing; it also renames each file to "Artist - Title" from the new tags (shown in the review, and you can turn it off). To rename files whose tags are already right, select them and press **Rename files**: you see every new name first, and only the file names change. Renaming never overwrites a file, and playlists, tempos and backups follow.
 - **Playlists**: what you see is the order. Sort by any column, or "Order by tempo", then export an `.m3u8` that any player opens.
 
 ## Folder layout

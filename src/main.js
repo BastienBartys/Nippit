@@ -249,31 +249,54 @@ function renameTrack(oldId, newId) {
   if ($('#audio').dataset.id === oldId) $('#audio').dataset.id = newId;
 }
 
+/** Writes tags into the file; with rename, also renames it to "Artist - Title" (see renameFile). */
 async function saveTags(t, { rename = false, quiet = false } = {}) {
   try {
     await engine.writeTags(abs(t.id), t);
-    if (rename && t.title) {
-      const name = `${safeName(t.artist ? `${t.artist} - ${t.title}` : t.title)}.${t.ext}`;
-      const newId = (t.id.includes('/') ? `${dirName(t.id)}/` : '') + name;
-      if (newId !== t.id) {
-        if (await fs().exists(abs(newId))) throw new Error(`“${name}” already exists in that folder`);
-        await fs().rename(abs(t.id), abs(newId));
-        if (await fs().exists(backupPath(t.id))) {
-          await fs().mkdir(dirName(backupPath(newId)), { recursive: true });
-          await fs().rename(backupPath(t.id), backupPath(newId)).catch(() => {});
-        }
-        renameTrack(t.id, newId);
-      }
-    }
     const st = await engine.stat(abs(t.id));
     t.size = st.size; t.mtime = st.mtimeMs;
     persist();
-    if (!quiet) toast('Saved to the file');
-    return true;
   } catch (e) {
     toast(`Couldn’t save ${t.name}: ${e.message}`);
+    schedule();
     return false;
-  } finally { schedule(); }
+  }
+  if (rename) {
+    const newId = targetId(t);
+    try { if (newId) await renameFile(t, newId); }
+    catch (e) { toast(`Saved the tags, but couldn’t rename the file: ${e.message}`); schedule(); return true; }
+  }
+  if (!quiet) toast('Saved to the file');
+  schedule();
+  return true;
+}
+
+// ---- file names from tags: "Artist - Title.ext", or "Title.ext" with no artist, in the same folder.
+// Used by the panel's "Rename file", by tagging with AI, and by "Rename files" on a selection.
+
+/** The id a song's file would have after renaming from these tags, or '' when there's no title. */
+function targetId(t) {
+  if (!String(t.title || '').trim()) return '';
+  // safeName drops characters Windows refuses; a name can't end with a dot or a space there either
+  const base = safeName(t.artist ? `${t.artist} - ${t.title}` : t.title).replace(/[. ]+$/, '');
+  if (!base) return '';
+  return (t.id.includes('/') ? `${dirName(t.id)}/` : '') + `${base}.${t.ext || extOf(t.id)}`;
+}
+
+/** Renames a song's file (and its untrimmed backup) and keeps playlists, the panel and the
+ *  player pointing at it. Never overwrites: throws "“name” already exists". Tags are untouched. */
+async function renameFile(t, newId) {
+  if (newId === t.id) return false;
+  const caseOnly = newId.toLowerCase() === t.id.toLowerCase(); // Windows sees the same file
+  if (!caseOnly && await fs().exists(abs(newId))) throw new Error(`“${baseName(newId)}” already exists`);
+  await fs().rename(abs(t.id), abs(newId));
+  if (await fs().exists(backupPath(t.id)).catch(() => false)) {
+    await fs().mkdir(dirName(backupPath(newId)), { recursive: true }).catch(() => {});
+    await fs().rename(backupPath(t.id), backupPath(newId)).catch(() => {});
+  }
+  renameTrack(t.id, newId);
+  persist();
+  return true;
 }
 
 async function importFiles(files) {
@@ -781,7 +804,7 @@ async function aiTag(ids) {
   if (!sample) return toast('Tagging with Claude isn’t available here.');
   const tracks = ids.map((id) => S.tracks.get(id)).filter(Boolean);
   if (!tracks.length) return;
-  S.modal = { kind: 'ai', phase: 'working', done: 0, total: tracks.length, rows: [] };
+  S.modal = { kind: 'ai', phase: 'working', done: 0, total: tracks.length, rows: [], rename: S.config.aiRename !== false };
   render();
   try {
     const res = await suggestTags(sample, tracks, (done) => { if (S.modal) { S.modal.done = done; render(); } });
@@ -808,20 +831,96 @@ async function applyAI() {
   const rows = S.modal.rows.filter((r) => r.on);
   const why = engine.toolProblem('ffmpeg');
   if (why) return toast(`Couldn’t save the tags: ${why}`); // the review stays open for later
+  const rename = S.modal.rename;
   S.modal.phase = 'saving'; S.modal.done = 0; S.modal.total = rows.length;
   render();
-  let ok = 0;
+  let ok = 0, renamed = 0;
+  const problems = [];
   for (const r of rows) {
     const t = S.tracks.get(r.id);
     if (!t) continue;
     for (const c of r.changes) t[c.f] = c.to;
-    if (await saveTags(t, { quiet: true })) ok++;
+    if (await saveTags(t, { quiet: true })) {
+      ok++;
+      // the tags are written either way; a name that's taken (even by an earlier song in
+      // this batch) leaves the file as it was
+      const newId = rename ? targetId(t) : '';
+      if (newId && newId !== t.id) {
+        try { if (await renameFile(t, newId)) renamed++; }
+        catch (e) { problems.push(`${t.name}: ${e.message}`); }
+      }
+    }
     S.modal.done++;
     render();
   }
-  S.modal = null;
+  persist();
   if (D) openDetail(D.id);
-  toast(`Updated ${plural(ok, 'song')}`);
+  const text = `Updated ${plural(ok, 'song')}${rename ? ` and renamed ${plural(renamed, 'file')}` : ''}.`;
+  if (problems.length) S.modal = { kind: 'ai', phase: 'done', title: 'Tags written', text, problems, problemsTitle: 'These files kept their name:' };
+  else { S.modal = null; toast(text); }
+  render();
+}
+
+// "Write tags to 12 songs", "Write tags and rename 12 songs", "Write tags to 12 songs and rename 9"
+function aiApplyLabel(m) {
+  const on = m.rows.filter((r) => r.on);
+  const n = m.rename ? on.filter((r) => aiRenameTo(r)).length : 0;
+  if (!n) return `Write tags to ${plural(on.length, 'song')}`;
+  return n === on.length ? `Write tags and rename ${plural(n, 'song')}` : `Write tags to ${plural(on.length, 'song')} and rename ${n}`;
+}
+/** The new id a review row would get, from the tags as they'll be written, or '' if the name stays. */
+function aiRenameTo(r) {
+  const t = S.tracks.get(r.id);
+  if (!t) return '';
+  const next = { ...t, ...Object.fromEntries(r.changes.map((c) => [c.f, c.to])) };
+  const id = targetId(next);
+  return id && id !== t.id ? id : '';
+}
+
+// ---- "Rename files" on a selection (#9): names from the current tags, no Claude, tags untouched
+
+async function renameSelected() {
+  const tracks = [...S.selected].map((id) => S.tracks.get(id)).filter(Boolean);
+  let same = 0, noTitle = 0;
+  const rows = [];
+  for (const t of tracks) {
+    const newId = targetId(t);
+    if (!newId) { noTitle++; continue; }
+    if (newId === t.id) { same++; continue; }
+    rows.push({ id: t.id, newId, on: true, problem: '' });
+  }
+  // two songs heading for one name, or a name already on disk: shown, but can't be picked
+  const count = new Map();
+  for (const r of rows) count.set(r.newId.toLowerCase(), (count.get(r.newId.toLowerCase()) || 0) + 1);
+  for (const r of rows) {
+    const caseOnly = r.newId.toLowerCase() === r.id.toLowerCase();
+    if (count.get(r.newId.toLowerCase()) > 1) r.problem = `another selected song would also be named “${baseName(r.newId)}”`;
+    else if (!caseOnly && await fs().exists(abs(r.newId)).catch(() => false)) r.problem = `“${baseName(r.newId)}” already exists`;
+    if (r.problem) r.on = false;
+  }
+  S.modal = { kind: 'rename', phase: 'review', rows, same, noTitle };
+  render();
+}
+
+async function applyRename() {
+  const rows = S.modal.rows.filter((r) => r.on && !r.problem);
+  S.modal.phase = 'saving'; S.modal.done = 0; S.modal.total = rows.length;
+  render();
+  let renamed = 0;
+  const problems = [];
+  for (const r of rows) {
+    const t = S.tracks.get(r.id);
+    if (t) {
+      try { if (await renameFile(t, r.newId)) renamed++; }
+      catch (e) { problems.push(`${t.name}: ${e.message}`); }
+    }
+    S.modal.done++;
+    render();
+  }
+  persist();
+  const text = `Renamed ${plural(renamed, 'file')}.`;
+  if (problems.length) S.modal = { kind: 'rename', phase: 'done', title: 'Files renamed', text, problems, problemsTitle: 'These files couldn’t be renamed:' };
+  else { S.modal = null; toast(text); }
   render();
 }
 
@@ -959,6 +1058,7 @@ function renderTracks(pl) {
     actions = `<span class="sel-n">${n} selected</span>
       ${sample ? '<button class="btn" data-act="ai-sel">Tag with AI</button>' : ''}
       <button class="btn" data-act="bpm-sel">Measure tempo again</button>
+      <button class="btn" data-act="rename-sel">Rename files</button>
       ${plOptions}
       ${pl ? '<button class="btn" data-act="pl-remove">Remove from playlist</button>' : ''}
       <button class="btn danger" data-act="trash-ask">Move to trash</button>
@@ -1229,7 +1329,7 @@ function renderModal() {
   if (!m) { box.hidden = true; box.innerHTML = ''; return; }
   box.hidden = false;
   if (m.phase === 'working' || m.phase === 'saving') {
-    box.innerHTML = `<div class="sheet"><div class="sheet-h"><h2>${m.phase === 'working' ? 'Asking Claude' : 'Writing tags'}</h2>
+    box.innerHTML = `<div class="sheet"><div class="sheet-h"><h2>${m.phase === 'working' ? 'Asking Claude' : m.kind === 'rename' ? 'Renaming files' : 'Writing tags'}</h2>
       <p>${m.phase === 'working' ? `Identifying ${plural(m.total, 'song')} from their names…` : `${m.done} of ${m.total}`}</p>
       <div class="meter ${m.phase === 'working' && !m.done ? 'indef' : ''}"><i style="width:${m.total ? (m.done / m.total) * 100 : 0}%"></i></div></div>
       <div class="sheet-f"><button class="btn ghost" data-act="modal-close">${m.phase === 'working' ? 'Cancel' : 'Hide'}</button></div></div>`;
@@ -1239,17 +1339,46 @@ function renderModal() {
     box.innerHTML = `<div class="sheet"><div class="sheet-h"><h2>That didn’t work</h2><p class="err">${esc(m.error)}</p></div><div class="sheet-f"><button class="btn" data-act="modal-close">Close</button></div></div>`;
     return;
   }
+  if (m.phase === 'done') {
+    box.innerHTML = `<div class="sheet"><div class="sheet-h"><h2>${esc(m.title)}</h2><p>${esc(m.text)}</p></div>
+      <div class="sheet-b"><p class="small">${esc(m.problemsTitle)}</p><ul class="problems">${m.problems.map((p) => `<li>${esc(p)}</li>`).join('')}</ul></div>
+      <div class="sheet-f"><button class="btn primary" data-act="modal-close">Close</button></div></div>`;
+    return;
+  }
+  if (m.kind === 'rename') return renderRenameReview(box, m);
   const on = m.rows.filter((r) => r.on).length;
   box.innerHTML = `<div class="sheet">
     <div class="sheet-h"><h2>Review the changes</h2>
-      <p>${m.rows.length ? 'Claude matched these songs by name. Low-confidence matches are unchecked. Tempo stays measured from the audio.' : 'Claude has nothing to change. Your tags already look right.'}</p></div>
+      <p>${m.rows.length ? 'Claude matched these songs by name. Low-confidence matches are unchecked. Tempo stays measured from the audio.' : 'Claude has nothing to change. Your tags already look right.'}</p>
+      ${m.rows.length ? `<label class="check rv-opt"><input type="checkbox" data-act="rv-rename" ${m.rename ? 'checked' : ''}> Rename files to “Artist - Title”</label>` : ''}</div>
     <div class="sheet-b">${m.rows.map((r, i) => {
       const t = S.tracks.get(r.id);
+      const to = r.on && m.rename ? aiRenameTo(r) : '';
       return `<label class="rv"><input type="checkbox" data-act="rv" data-i="${i}" ${r.on ? 'checked' : ''}>
         <div><div class="rv-name"><span>${esc(t?.name || r.id)}</span><span class="conf ${r.conf < 0.6 ? 'low' : ''}">${Math.round(r.conf * 100)}% sure</span></div>
-        <dl>${r.changes.map((c) => `<dt>${LABEL[c.f]}</dt><dd>${c.from ? `<s>${esc(c.from)}</s> → ` : ''}<b>${esc(c.to)}</b></dd>`).join('')}</dl></div></label>`;
+        <dl>${r.changes.map((c) => `<dt>${LABEL[c.f]}</dt><dd>${c.from ? `<s>${esc(c.from)}</s> → ` : ''}<b>${esc(c.to)}</b></dd>`).join('')}
+        ${to ? `<dt>File</dt><dd><s>${esc(t.name)}</s> → <b>${esc(baseName(to))}</b></dd>` : ''}</dl></div></label>`;
     }).join('')}</div>
-    <div class="sheet-f"><button class="btn ghost" data-act="modal-close">Cancel</button>${m.rows.length ? `<button class="btn primary" data-act="rv-apply" ${on ? '' : 'disabled'}>Write tags to ${plural(on, 'song')}</button>` : ''}</div>
+    <div class="sheet-f"><button class="btn ghost" data-act="modal-close">Cancel</button>${m.rows.length ? `<button class="btn primary" data-act="rv-apply" ${on ? '' : 'disabled'}>${esc(aiApplyLabel(m))}</button>` : ''}</div>
+  </div>`;
+}
+
+function renderRenameReview(box, m) {
+  const on = m.rows.filter((r) => r.on && !r.problem).length;
+  const notes = [
+    m.same && `${plural(m.same, 'song')} already ${m.same === 1 ? 'has its' : 'have their'} name.`,
+    m.noTitle && `${plural(m.noTitle, 'song')} ${m.noTitle === 1 ? 'has' : 'have'} no title, so ${m.noTitle === 1 ? 'it keeps its' : 'they keep their'} name.`,
+  ].filter(Boolean).join(' ');
+  box.innerHTML = `<div class="sheet">
+    <div class="sheet-h"><h2>Rename files</h2>
+      <p>${m.rows.length ? 'New names come from each song’s tags, as “Artist - Title”. Only the file names change: tags, playlists and tempos stay as they are.' : 'Nothing to rename.'}${notes ? ` ${esc(notes)}` : ''}</p></div>
+    <div class="sheet-b">${m.rows.map((r, i) => {
+      const t = S.tracks.get(r.id);
+      return `<label class="rv ${r.problem ? 'off' : ''}"><input type="checkbox" data-act="rn" data-i="${i}" ${r.on ? 'checked' : ''} ${r.problem ? 'disabled' : ''}>
+        <div><div class="rv-file"><s>${esc(t?.name || r.id)}</s> → <b>${esc(baseName(r.newId))}</b></div>
+        ${r.problem ? `<p class="err small rv-why">Can’t be renamed: ${esc(r.problem)}</p>` : ''}</div></label>`;
+    }).join('')}</div>
+    <div class="sheet-f"><button class="btn ghost" data-act="modal-close">${m.rows.length ? 'Cancel' : 'Close'}</button>${m.rows.length ? `<button class="btn primary" data-act="rn-apply" ${on ? '' : 'disabled'}>Rename ${plural(on, 'file')}</button>` : ''}</div>
   </div>`;
 }
 
@@ -1362,6 +1491,8 @@ function onClick(e) {
     case 'trim-keep': return dropOriginal();
     case 'modal-close': S.modal = null; return render();
     case 'rv-apply': return applyAI();
+    case 'rn-apply': return applyRename();
+    case 'rename-sel': return renameSelected();
     default:
   }
 }
@@ -1380,6 +1511,8 @@ function onChange(e) {
   if (el.id === 'f-rename') { D.rename = el.checked; return; }
   if (el.id === 'set-fold') { S.config.fold = el.checked; saveConfig(); return render(); }
   if (el.dataset.act === 'rv') { S.modal.rows[+el.dataset.i].on = el.checked; return render(); }
+  if (el.dataset.act === 'rn') { S.modal.rows[+el.dataset.i].on = el.checked; return render(); }
+  if (el.dataset.act === 'rv-rename') { S.modal.rename = el.checked; S.config.aiRename = el.checked; saveConfig(); return render(); }
 }
 
 function onInput(e) {

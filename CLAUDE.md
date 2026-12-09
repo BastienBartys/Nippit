@@ -43,7 +43,7 @@ Read this file before working on an issue. The README is for people; this file i
   .nippit/library.json      track index { version: 1, tracks: [...] }
   .nippit/playlists.json    { version: 1, playlists: [{ id, name, items: [trackId] }] }
   .nippit/originals/        untrimmed backups (elsewhere/... for tracks outside the music folder)
-~/.nippit/config.json       { musicDir, downloadDir, format, wholePlaylist, fold, quickAdd, detailWidth }
+~/.nippit/config.json       { musicDir, downloadDir, format, wholePlaylist, fold, quickAdd, detailWidth, aiRename }
                             downloadDir "" = the music folder. Before #5 it meant <music folder>/YouTube; on start, if
                             YouTube/ still holds audio, the library offers to move it (checkYouTubeFolder, moveYouTube)
 %LOCALAPPDATA%/Nippit/bin   Windows: yt-dlp.exe, ffmpeg.exe, ffprobe.exe installed by Nippit
@@ -102,5 +102,5 @@ Pushing to GitHub does **not** update the app. The app is the published artifact
 
 ## Known gaps (not yet issues)
 
-- Downloaded files are often named after the channel ("SMTOWN - …", "HYBE LABELS - …") and keep noise like "M⧸V" or "｜ League of Legends". Tags can be fixed with AI, but file names stay messy.
+- Downloaded files arrive named after the channel ("SMTOWN - …", "HYBE LABELS - …") with noise like "M⧸V" or "｜ League of Legends". Files are renamed to "Artist - Title" when you tag with AI (#8), save in the panel with "Rename file", or use **Rename files** on a selection (#9), all through `targetId()` and `renameFile()`; downloads themselves still keep yt-dlp's name.
 - Nippit depends on the Claude desktop app being installed and signed in. A standalone build (Electron or Tauri) would mostly mean swapping what `engine.js` talks to.
