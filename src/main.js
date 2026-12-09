@@ -398,6 +398,7 @@ async function afterDownload(path) {
 
 async function checkTools() {
   await engine.detect();
+  if (D) loadMedia(D); // a panel opened before the check (or before an install) loads now
   render();
   if (engine.ready()) { runJobs(); pumpAnalysis(); scan(); }
 }
@@ -526,19 +527,34 @@ function openDetail(id) {
   };
   const mine = D;
   render();
+  loadMedia(mine);
+  fs().exists(backupPath(id)).then((x) => { if (D === mine) { D.hasBackup = x; render(); } }).catch(() => {});
+}
+
+// The waveform and cover need ffmpeg. While the first tools check runs, the panel shows
+// "Drawing the waveform…" and checkTools() calls this again; if ffmpeg is missing, it says so.
+const mediaTools = () => !!(engine.tools.ffmpeg && engine.tools.ffprobe);
+function loadMedia(mine) {
+  if (D !== mine || mine.peaks || mine.loading || mine.waveError) return;
+  if (!engine.checked()) return;
+  mine.missing = !mediaTools();
+  if (mine.missing) return render();
+  mine.loading = true;
+  const id = mine.id;
   engine.extractCover(abs(id)).then((bytes) => {
     if (D !== mine || !bytes) return;
     D.cover = URL.createObjectURL(new Blob([bytes], { type: 'image/jpeg' }));
     render();
-  });
-  const rate = (t.duration || 0) > 1200 ? 2000 : 8000;
+  }).catch(() => {});
+  const t = S.tracks.get(id);
+  const rate = (t?.duration || 0) > 1200 ? 2000 : 8000;
   engine.decodePCM(abs(id), rate).then((pcm) => {
     if (D !== mine) return;
     Object.assign(D, { pcm, rate, peaks: waveformPeaks(pcm, 1400), dur: pcm.length / rate });
     D.end = D.dur;
     render();
-  }).catch((e) => { if (D === mine) { D.waveError = e.message; render(); } });
-  fs().exists(backupPath(id)).then((x) => { if (D === mine) { D.hasBackup = x; render(); } });
+  }).catch((e) => { if (D === mine) { D.waveError = e.message; render(); } })
+    .finally(() => { mine.loading = false; });
 }
 
 function closeDetail() {
@@ -753,6 +769,8 @@ async function aiTag(ids) {
 
 async function applyAI() {
   const rows = S.modal.rows.filter((r) => r.on);
+  const why = engine.toolProblem('ffmpeg');
+  if (why) return toast(`Couldn’t save the tags: ${why}`); // the review stays open for later
   S.modal.phase = 'saving'; S.modal.done = 0; S.modal.total = rows.length;
   render();
   let ok = 0;
@@ -1124,7 +1142,7 @@ function renderDetail() {
 
     <div class="d-sec">
       <div class="sec-h"><h3>Trim</h3><span class="muted small">Drag the red edges · click to listen</span></div>
-      <div id="wave" class="wave">${D.peaks ? '<canvas id="wave-canvas"></canvas>' : `<div class="wave-msg">${esc(D.waveError ? `Can’t read the audio: ${D.waveError}` : 'Drawing the waveform…')}</div>`}</div>
+      <div id="wave" class="wave">${D.peaks ? '<canvas id="wave-canvas"></canvas>' : `<div class="wave-msg">${esc(D.missing ? 'ffmpeg isn’t installed, so Nippit can’t draw the waveform. Install it in Settings → Install missing tools.' : D.waveError ? `Can’t read the audio: ${D.waveError}` : 'Drawing the waveform…')}</div>`}</div>
       ${D.peaks ? `<div id="trim-times" class="trim-times">${trimTimes()}</div>
       <div class="row-act">
         <button class="btn" data-act="trim-suggest">Find the music</button>
@@ -1328,6 +1346,9 @@ function onSubmit(e) {
   if (e.target.id !== 'tags') return;
   e.preventDefault();
   const t = S.tracks.get(D.id);
+  // without ffmpeg, keep the edits in the panel and change nothing, in the file or the index
+  const why = engine.toolProblem('ffmpeg');
+  if (why) return toast(`Couldn’t save ${t.name}: ${why}`);
   Object.assign(t, D.draft);
   saveTags(t, { rename: D.rename }).then(() => render());
 }

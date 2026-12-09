@@ -95,9 +95,25 @@ export function createEngine(desktop) {
   async function detect() {
     const [y, f, p] = await Promise.all([locate('yt-dlp', '--version'), locate('ffmpeg', '-version'), locate('ffprobe', '-version')]);
     tools.ytdlp = y; tools.ffmpeg = f; tools.ffprobe = p;
+    detected = true;
     return tools;
   }
+  let detected = false;
+  /** True once the first tools check has finished (until then, a missing tool may still turn up). */
+  const checked = () => detected;
   const ready = () => !!(tools.ytdlp && tools.ffmpeg && tools.ffprobe);
+  /** Why a tool can't be used right now, in words for the person, or '' if it can. */
+  function toolProblem(name) {
+    if (tools[name]) return '';
+    if (!detected) return `Nippit is still looking for ${name}. Try again in a moment.`;
+    return `${name} isn’t installed. Install it in Settings → Install missing tools.`;
+  }
+  /** The tool's path, or an Error that says plainly why it can't run. */
+  function need(name) {
+    const why = toolProblem(name);
+    if (why) throw Object.assign(new Error(why), { missingTool: name });
+    return tools[name].path;
+  }
 
   async function findBrew() {
     for (const b of ['/opt/homebrew/bin/brew', '/usr/local/bin/brew']) if (await fs.exists(b)) return b;
@@ -368,7 +384,7 @@ export function createEngine(desktop) {
   // ---------- reading and writing audio files
 
   async function probe(path) {
-    const r = await run(tools.ffprobe.path, ['-v', 'quiet', '-print_format', 'json', '-show_format', '-show_streams', path], { timeout: 30000 });
+    const r = await run(need('ffprobe'), ['-v', 'quiet', '-print_format', 'json', '-show_format', '-show_streams', path], { timeout: 30000 });
     if (r.code !== 0) throw new Error(`ffprobe could not read ${baseName(path)}`);
     const j = JSON.parse(r.stdout);
     const streams = j.streams || [];
@@ -410,7 +426,7 @@ export function createEngine(desktop) {
     else if (['flac', 'ogg', 'opus', 'webm'].includes(ext)) { md('BPM', bpm); md('MOOD', t.mood); md('STYLE', t.style); }
     // m4a has no standard slot for BPM/mood that ffmpeg writes; Nippit keeps those in its library index.
     args.push(tmp);
-    const r = await run(tools.ffmpeg.path, args, { timeout: 120000 });
+    const r = await run(need('ffmpeg'), args, { timeout: 120000 });
     if (r.code !== 0) { await fs.rm(tmp, { force: true }).catch(() => {}); throw new Error(r.stderr.trim().split('\n').pop() || 'ffmpeg failed'); }
     await replaceWith(tmp, path);
   }
@@ -431,6 +447,7 @@ export function createEngine(desktop) {
    * fades need a re-encode. The untouched original is copied to `backup` first.
    */
   async function trim(path, start, end, { fadeIn = 0, fadeOut = 0, backup } = {}) {
+    const ffmpeg = need('ffmpeg'); // before the backup: nothing on disk changes without ffmpeg
     if (backup && !(await fs.exists(backup))) {
       await fs.mkdir(dirName(backup), { recursive: true });
       await fs.copyFile(path, backup);
@@ -446,7 +463,7 @@ export function createEngine(desktop) {
       args.push('-af', f.join(','), ...(ENCODER[ext] || ['-c:a', 'aac']));
     } else args.push('-c:a', 'copy');
     args.push(tmp);
-    const r = await run(tools.ffmpeg.path, args, { timeout: 300000 });
+    const r = await run(ffmpeg, args, { timeout: 300000 });
     if (r.code !== 0) { await fs.rm(tmp, { force: true }).catch(() => {}); throw new Error(r.stderr.trim().split('\n').pop() || 'ffmpeg failed'); }
     await replaceWith(tmp, path);
   }
@@ -458,7 +475,7 @@ export function createEngine(desktop) {
     if (start) args.push('-ss', String(start));
     if (dur) args.push('-t', String(dur));
     args.push('-i', path, '-vn', '-ac', '1', '-ar', String(rate), '-f', 's16le', tmp);
-    const r = await run(tools.ffmpeg.path, args, { timeout: 300000 });
+    const r = await run(need('ffmpeg'), args, { timeout: 300000 });
     if (r.code !== 0) throw new Error(r.stderr.trim().split('\n').pop() || 'ffmpeg could not decode the file');
     const bytes = await fs.readFile(tmp);
     fs.rm(tmp, { force: true }).catch(() => {});
@@ -471,6 +488,7 @@ export function createEngine(desktop) {
 
   /** The embedded cover as JPEG bytes, or null. */
   async function extractCover(path) {
+    if (toolProblem('ffmpeg')) return null;
     const tmp = `${env.tmp}/nippit-cover-${Date.now().toString(36)}.jpg`;
     const r = await run(tools.ffmpeg.path, ['-v', 'error', '-y', '-i', path, '-map', '0:v:0', '-frames:v', '1', '-vf', 'scale=600:600:force_original_aspect_ratio=decrease', tmp], { timeout: 30000 });
     if (r.code !== 0) return null;
@@ -538,7 +556,7 @@ export function createEngine(desktop) {
   }
 
   return {
-    env, tools, init, expand, native, run, detect, ready, install, updateYtdlp, pickFolder,
+    env, tools, init, expand, native, run, detect, checked, ready, toolProblem, install, updateYtdlp, pickFolder,
     download, probe, writeTags, trim, decodePCM, extractCover, walk, readClipboard,
     stat: (p) => fs.stat(p),
     showInFolder: (p) => shell.showItemInFolder(native(p)),
