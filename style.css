@@ -170,6 +170,11 @@ pre.log { margin: 10px 0 0; max-height: 220px; overflow: auto; background: var(-
 .set p { margin: 0 0 12px; color: var(--mute); max-width: 62ch }
 .set .line { display: flex; gap: 8px; flex-wrap: wrap; align-items: center }
 .set .line input[type=text] { flex: 1; min-width: 240px }
+.set .set-toggle { font-size: 14px; color: var(--ink) }
+.set .set-toggle + .line { margin-top: 12px }
+.notice { margin: 0 20px 12px; max-width: 900px }
+.notice p { margin: 0 0 10px; max-width: 70ch }
+.notice .row-act { margin-top: 0 }
 .tools { display: grid; grid-template-columns: auto 1fr; gap: 6px 18px; margin: 4px 0 12px; font-variant-numeric: tabular-nums }
 .tools dt { color: var(--mute) }
 .tools dd { margin: 0 }

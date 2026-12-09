@@ -9,7 +9,7 @@ Nippit is a Claude artifact you install as a desktop app from the Claude desktop
 ## What it does
 
 - **Download**: paste a YouTube link (a song or a whole playlist), drag one onto the window, or copy a link anywhere and press `Alt+Shift+Y`. M4A keeps YouTube's original audio without re-encoding; Opus is smaller; MP3 plays everywhere. Cover art is cropped square, and "Artist - Title" video names become real tags. With **Whole playlist** on, Nippit first reads the playlist's name and size and shows them on the job ("Workout · 42 songs", "3 of 42"). YouTube Mixes (the endless "Mix - …" playlists YouTube generates) have no fixed size, so Nippit takes their first 25 songs and stops. Albums, your own playlists and YouTube Music playlists download in full.
-- **Library**: everything in your music folder (default `~/Music/Nippit`) and your downloads folder, which you can choose in Settings. **Refresh** picks up songs added or removed outside Nippit, and the library also refreshes when you come back to the window. Drop audio files on the window to import them. Search by name, genre or mood, or type a tempo range like `120-130`.
+- **Library**: everything in your music folder (default `~/Music/Nippit`) where new downloads are saved, next to your other songs. To keep downloads apart, turn on **Save downloads in a separate folder** in Settings and choose one; its songs are in your library too. **Refresh** picks up songs added or removed outside Nippit, and the library also refreshes when you come back to the window. Drop audio files on the window to import them. Search by name, genre or mood, or type a tempo range like `120-130`.
 - **Tempo**: BPM is measured from the audio for every song. You can halve, double, tap it in, or measure again. Half and double time can sort together (70 next to 140), marked ½×.
 - **Song panel**: click a song to open its panel on the right. Drag its left edge to make it wider or narrower (double-click the edge to reset); Nippit remembers the width. It steps aside in Settings and comes back as you left it.
 - **Trim**: a waveform with draggable start and end. "Find the music" skips silence and noise at both ends. Cuts without fades copy the audio untouched; fades re-encode at high quality. The original is kept until you remove it.
@@ -20,7 +20,7 @@ Nippit is a Claude artifact you install as a desktop app from the Claude desktop
 
 ```
 ~/Music/Nippit/
-  YouTube/      downloads (default; choose another folder in Settings)
+  *.m4a …       downloads land here (or in a separate folder you choose in Settings)
   Imported/     files you dropped in
   Playlists/    exported .m3u8 files
   .nippit/      library.json, playlists.json, originals/ (untrimmed backups)

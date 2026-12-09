@@ -40,6 +40,7 @@ const S = {
   toolNote: null,   // { text, error } after an install that didn't finish
   quickAddOn: false,
   confirmTrash: false,
+  ytMove: null, // the offer to move old downloads out of YouTube/ (see moveYouTube)
   confirmDelete: false,
   modal: null,
   playing: null,
@@ -108,6 +109,7 @@ async function start() {
   await engine.init();
   await loadConfig();
   await loadLibrary();
+  checkYouTubeFolder();
   bindUI();
   render();
   window.claude.use('sample').then((s) => { sample = s; render(); }).catch(() => {});
@@ -126,14 +128,19 @@ const isAbs = (id) => /^([A-Za-z]:)?\//.test(id);
 const abs = (id) => (isAbs(id) ? id : `${S.config.musicDir}/${id}`);
 const inside = (path, dir) => path.toLowerCase().startsWith(`${dir.toLowerCase()}/`);
 const idFor = (path) => (inside(path, S.config.musicDir) ? path.slice(S.config.musicDir.length + 1) : path);
-const downloadDir = () => S.config.downloadDir || `${S.config.musicDir}/YouTube`;
-const roots = () => [S.config.musicDir, ...(inside(downloadDir(), S.config.musicDir) ? [] : [downloadDir()])];
+// New downloads go straight into the music folder, unless Settings names a separate folder.
+const downloadDir = () => S.config.downloadDir || S.config.musicDir;
+const oldYouTubeDir = () => `${S.config.musicDir}/YouTube`; // the default downloads folder before #5
+const sameDir = (a, b) => slash(a).replace(/\/+$/, '').toLowerCase() === slash(b).replace(/\/+$/, '').toLowerCase();
+const roots = () => [S.config.musicDir, ...(sameDir(downloadDir(), S.config.musicDir) || inside(downloadDir(), S.config.musicDir) ? [] : [downloadDir()])];
 const backupPath = (id) => metaPath(`originals/${isAbs(id) ? `elsewhere/${id.replace(/^([A-Za-z]):/, '$1').replace(/^\//, '')}` : id}`);
 const shown = (path) => engine.native(path);
 
 async function loadConfig() {
   try { Object.assign(S.config, JSON.parse(await fs().readFile(configPath(), 'utf8'))); } catch {}
   S.config.musicDir = engine.expand(S.config.musicDir || '~/Music/Nippit');
+  // an empty downloadDir means the music folder (before #5 it meant <music folder>/YouTube)
+  if (S.config.downloadDir && sameDir(S.config.downloadDir, S.config.musicDir)) S.config.downloadDir = '';
   setDetailWidth(S.config.detailWidth);
   await fs().mkdir(`${S.config.musicDir}/.nippit`, { recursive: true }).catch(() => {});
   $('#fmt').value = S.config.format;
@@ -152,6 +159,13 @@ async function loadLibrary() {
   S.playlists = [];
   try { for (const t of JSON.parse(await fs().readFile(metaPath('library.json'), 'utf8')).tracks || []) S.tracks.set(t.id, t); } catch {}
   try { S.playlists = JSON.parse(await fs().readFile(metaPath('playlists.json'), 'utf8')).playlists || []; } catch {}
+}
+
+/** Writes the index now (persist() waits 400 ms). Used while moving files, so a closed window loses nothing. */
+async function saveIndexNow() {
+  clearTimeout(persistTimer);
+  await fs().writeFile(metaPath('library.json'), JSON.stringify({ version: 1, tracks: [...S.tracks.values()] }));
+  await fs().writeFile(metaPath('playlists.json'), JSON.stringify({ version: 1, playlists: S.playlists }, null, 1));
 }
 
 let persistTimer;
@@ -981,6 +995,7 @@ function renderTracks(pl) {
       <div class="actions">${actions}</div>
     </div>
     ${sub}
+    ${pl ? '' : moveNotice()}
     <div class="scroll-y">${body}</div>`;
 }
 
@@ -1107,11 +1122,13 @@ function renderSettings() {
       </div>
       <div class="card set">
         <h3>Downloads folder</h3>
-        <p>Where new YouTube downloads are saved. ${inside(dl, S.config.musicDir) ? 'It’s inside your music folder, so they appear in your library.' : 'It’s outside your music folder, so Nippit adds it to your library too.'} Changing it doesn’t move songs you already have.${dlCustom && !inside(dl, S.config.musicDir) ? ' If you switch away from this folder, its songs leave the library, but the files stay where they are.' : ''}</p>
-        <div class="line"><input type="text" value="${esc(shown(dl))}" readonly aria-label="Downloads folder">
-          <button class="btn primary" data-act="dl-pick" ${S.picking ? 'disabled' : ''}>Choose…</button>
-          ${dlCustom ? '<button class="btn" data-act="dl-reset">Use default</button>' : ''}
-          <button class="btn ghost" data-act="dl-open">Open</button></div>
+        ${dlCustom
+          ? `<p>New YouTube downloads are saved in this folder. ${inside(dl, S.config.musicDir) ? 'It’s inside your music folder, so they appear in your library.' : 'It’s outside your music folder, so Nippit adds it to your library too.'} Changing it doesn’t move songs you already have.${!inside(dl, S.config.musicDir) ? ' If you switch away from this folder, its songs leave the library, but the files stay where they are.' : ''}</p>`
+          : '<p>New YouTube downloads are saved straight in your music folder, next to your other songs.</p>'}
+        <label class="check set-toggle"><input id="dl-separate" type="checkbox" data-act="dl-separate" ${dlCustom ? 'checked' : ''} ${S.picking ? 'disabled' : ''}> Save downloads in a separate folder</label>
+        ${dlCustom ? `<div class="line"><input type="text" value="${esc(shown(dl))}" readonly aria-label="Downloads folder">
+          <button class="btn" data-act="dl-pick" ${S.picking ? 'disabled' : ''}>Choose…</button>
+          <button class="btn ghost" data-act="dl-open">Open</button></div>` : ''}
       </div>
       ${toolsCard()}
       <div class="card set">
@@ -1326,8 +1343,11 @@ function onClick(e) {
     case 'dir-pick': return pickFolder(S.config.musicDir, (p) => { S.dirDraft = p; changeFolder(); });
     case 'dir-open': return engine.openPath(S.config.musicDir).catch((err) => toast(err.message));
     case 'dl-pick': return pickFolder(downloadDir(), setDownloadDir);
-    case 'dl-reset': return setDownloadDir('');
-    case 'dl-open': return fs().mkdir(downloadDir(), { recursive: true }).then(() => engine.openPath(downloadDir())).catch((err) => toast(err.message));
+    // the toggle reflects S.config.downloadDir, so it turns on only once a folder is chosen
+    case 'dl-separate': e.preventDefault(); return S.config.downloadDir ? setDownloadDir('') : pickFolder(S.config.musicDir, setDownloadDir);
+    case 'dl-open': return engine.openPath(downloadDir()).catch((err) => toast(err.message));
+    case 'yt-move': return moveYouTube();
+    case 'yt-later': S.ytMove = null; return render();
     case 'detail-close': return closeDetail();
     case 'reveal': return engine.showInFolder(abs(D.id)).catch((err) => toast(err.message));
     case 'bpm-half': return setBpm(t, t.bpm / 2, 'manual');
@@ -1434,16 +1454,91 @@ async function pickFolder(start, then) {
   S.picking = false; render();
 }
 
+// '' (or the music folder itself) sends downloads back to the music folder.
 async function setDownloadDir(path) {
-  const dir = path && path !== `${S.config.musicDir}/YouTube` ? path : '';
+  const dir = path && !sameDir(path, S.config.musicDir) ? path : '';
+  if (path && !dir) toast('That’s your music folder, where downloads go anyway.');
   try {
-    await fs().mkdir(dir || `${S.config.musicDir}/YouTube`, { recursive: true });
+    if (dir) await fs().mkdir(dir, { recursive: true });
     S.config.downloadDir = dir;
     await saveConfig();
     toast(`New downloads go to ${shown(downloadDir())}`);
     scan();
   } catch (e) { toast(`Can’t use that folder: ${e.message}`); }
   render();
+}
+
+// ---- moving old downloads out of <music folder>/YouTube (the default downloads folder before #5)
+// S.ytMove: { count } offered · { busy } moving · { moved, kept: [names] } done. "Not now" stores nothing,
+// so the offer comes back on the next start until YouTube/ has no audio left.
+
+async function checkYouTubeFolder() {
+  if (S.config.downloadDir) return; // a separate downloads folder: nothing to move
+  const files = await engine.walk(oldYouTubeDir(), 5).catch(() => []);
+  S.ytMove = files.length ? { count: files.length } : null;
+  render();
+}
+
+async function moveYouTube() {
+  if (S.ytMove?.busy) return;
+  S.ytMove = { busy: true };
+  render();
+  while (S.scanning) await new Promise((r) => setTimeout(r, 200)); // a scan mid-move would see the files twice
+  S.scanning = true;
+  const src = oldYouTubeDir();
+  let moved = 0;
+  const kept = [], failed = [];
+  try {
+    for (const f of await engine.walk(src, 5)) {
+      const name = baseName(f.path), to = `${S.config.musicDir}/${name}`;
+      if (await fs().exists(to)) { kept.push(name); continue; } // never overwrite
+      const oldId = idFor(f.path), newId = idFor(to);
+      try {
+        unloadAudio(oldId);
+        await fs().rename(f.path, to);
+      } catch { failed.push(name); continue; }
+      if (await fs().exists(backupPath(oldId)).catch(() => false)) {
+        await fs().mkdir(dirName(backupPath(newId)), { recursive: true }).catch(() => {});
+        await fs().rename(backupPath(oldId), backupPath(newId)).catch(() => {});
+      }
+      if (S.tracks.has(oldId)) renameTrack(oldId, newId);
+      moved++;
+      // the index follows each file at once, so closing Nippit halfway loses nothing
+      await saveIndexNow().catch(() => {});
+    }
+    if (!(await hasFiles(src))) await engine.trash(src).catch(() => {});
+  } catch (e) { toast(`Couldn’t finish moving the songs: ${e.message}`); }
+  S.scanning = false;
+  S.ytMove = { moved, kept, failed };
+  render();
+  scan();
+}
+
+async function hasFiles(dir) {
+  for (const e of await fs().readdir(dir).catch(() => [])) {
+    if (!e.isDirectory || await hasFiles(`${dir}/${e.name}`)) return true;
+  }
+  return false;
+}
+
+function moveNotice() {
+  const m = S.ytMove;
+  if (!m) return '';
+  if (m.count) {
+    return `<div class="card set notice" role="status">
+      <p>Downloads now go straight into your music folder. ${plural(m.count, 'song')} you downloaded before ${m.count === 1 ? 'is' : 'are'} still in the <b>YouTube</b> folder. Move ${m.count === 1 ? 'it' : 'them'} into your music folder too? Playlists, tags and tempos stay as they are.</p>
+      <div class="row-act"><button class="btn primary" data-act="yt-move">Move ${plural(m.count, 'song')}</button><button class="btn ghost" data-act="yt-later">Not now</button></div>
+    </div>`;
+  }
+  if (m.busy) return '<div class="card set notice" role="status"><p>Moving your songs into the music folder…</p></div>';
+  const kept = m.kept.length
+    ? ` ${plural(m.kept.length, 'song')} stayed in the YouTube folder because a song with the same name is already in your music folder: ${m.kept.map(esc).join(', ')}.`
+    : '';
+  const failed = m.failed.length ? ` ${plural(m.failed.length, 'song')} couldn’t be moved and ${m.failed.length === 1 ? 'is' : 'are'} still in the YouTube folder: ${m.failed.map(esc).join(', ')}.` : '';
+  return `<div class="card set notice" role="status">
+    <p>Moved ${plural(m.moved, 'song')} into your music folder.${kept}${failed}</p>
+    <div class="row-act"><button class="btn ghost" data-act="yt-later">OK</button></div>
+  </div>`;
 }
 
 async function changeFolder() {
@@ -1457,6 +1552,7 @@ async function changeFolder() {
     closeDetail();
     S.selected.clear();
     await loadLibrary();
+    checkYouTubeFolder();
     render();
     scan();
     toast('Using the new folder');

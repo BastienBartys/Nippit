@@ -37,13 +37,15 @@ Read this file before working on an issue. The README is for people; this file i
 
 ```
 <music folder>              default ~/Music/Nippit; scanned recursively (5 levels, skips dot-folders)
-  YouTube/                  default downloads folder (configurable: S.config.downloadDir)
+  *.m4a …                   downloads land at the root; S.config.downloadDir set = a separate folder instead
   Imported/                 files dropped on the window
   Playlists/                exported .m3u8
   .nippit/library.json      track index { version: 1, tracks: [...] }
   .nippit/playlists.json    { version: 1, playlists: [{ id, name, items: [trackId] }] }
   .nippit/originals/        untrimmed backups (elsewhere/... for tracks outside the music folder)
 ~/.nippit/config.json       { musicDir, downloadDir, format, wholePlaylist, fold, quickAdd, detailWidth }
+                            downloadDir "" = the music folder. Before #5 it meant <music folder>/YouTube; on start, if
+                            YouTube/ still holds audio, the library offers to move it (checkYouTubeFolder, moveYouTube)
 %LOCALAPPDATA%/Nippit/bin   Windows: yt-dlp.exe, ffmpeg.exe, ffprobe.exe installed by Nippit
 %LOCALAPPDATA%/Nippit/download   Windows: install scratch space, emptied before and after each install
 ```
