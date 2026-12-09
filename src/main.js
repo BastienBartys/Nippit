@@ -2,7 +2,7 @@
 // playlists and settings. State lives in `S`; render() redraws from it.
 // Your library index is plain JSON inside your music folder (.nippit/), so it travels with it.
 
-import { createEngine, AUDIO_EXT, extOf, baseName, dirName, stem, slash, safeName, cleanTitle, cleanArtist } from './engine.js';
+import { createEngine, MIX_SONGS, AUDIO_EXT, extOf, baseName, dirName, stem, slash, safeName, cleanTitle, cleanArtist } from './engine.js';
 import { estimateTempo, waveformPeaks, suggestTrim, foldTempo } from './bpm.js';
 import { suggestTags, AI_FIELDS } from './ai.js';
 
@@ -355,11 +355,34 @@ async function runJobs() {
   if (!job) return;
   jobRunning = true;
   job.status = 'downloading';
+  Object.assign(job, { list: null, item: '', pct: 0, phase: '', song: '', error: '' });
   schedule();
+  // A playlist is read first: its name and size show on the card, and a Mix gets a limit.
+  if (job.whole) {
+    const reading = engine.readPlaylist(job.url);
+    job.phase = 'Reading the playlist…';
+    job.cancel = reading.cancel;
+    schedule();
+    job.list = await reading.promise;
+    job.cancel = null;
+    job.phase = '';
+    if (reading.cancelled()) {
+      job.status = 'cancelled';
+      jobRunning = false;
+      schedule();
+      return runJobs();
+    }
+    if (job.list) job.log.push(`Playlist: ${job.list.title || job.list.id} · ${job.list.mix ? `Mix, first ${MIX_SONGS} songs` : job.list.count ? plural(job.list.count, 'song') : 'size unknown'}${job.list.guessed ? ' (couldn’t read it; decided from the link)' : ''}`);
+  }
   const outDir = downloadDir();
   await fs().mkdir(outDir, { recursive: true }).catch(() => {});
-  const task = engine.download(job.url, { format: job.format, playlist: job.whole, outDir }, {
-    progress: (pct, title) => { job.pct = pct; job.phase = ''; if (title && title !== 'NA') job.title = title; schedule(); },
+  const list = job.list;
+  const task = engine.download(list ? list.url : job.url, { format: job.format, playlist: job.whole, outDir, limit: list?.mix ? MIX_SONGS : 0 }, {
+    progress: (pct, title) => {
+      job.pct = pct; job.phase = '';
+      if (title && title !== 'NA') { if (list) job.song = title; else job.title = title; }
+      schedule();
+    },
     item: (i, n) => { job.item = `${i} of ${n}`; schedule(); },
     phase: (p) => { job.phase = p; schedule(); },
     file: (path) => { job.files.push(path); afterDownload(path); },
@@ -997,17 +1020,22 @@ function renderDownloads() {
     const running = j.status === 'downloading';
     const status = {
       queued: engine.ready() ? 'Waiting' : 'Waiting for yt-dlp and ffmpeg',
-      downloading: j.phase || (j.pct != null ? `${Math.round(j.pct)}%` : 'Starting'),
+      downloading: j.phase || [j.item, j.pct != null && `${Math.round(j.pct)}%`].filter(Boolean).join(' · ') || 'Starting',
       done: `Done · ${plural(j.files.length, 'song')}`, partial: `Stopped · ${plural(j.files.length, 'song')} saved`,
       failed: 'Failed', cancelled: 'Cancelled',
     }[j.status];
     const pct = j.status === 'done' ? 100 : j.pct || 0;
     const indef = running && (j.phase || j.pct == null);
+    const l = j.list;
+    // "Workout · 42 songs", "Mix - Song · first 25 songs"
+    const name = l ? l.title || (l.mix ? 'YouTube Mix' : 'Playlist') : j.title || j.url;
+    const size = l?.mix ? `first ${MIX_SONGS} songs` : l?.count ? plural(l.count, 'song') : '';
     return `<div class="card job ${j.status}">
-      <div class="job-top"><div class="job-t">${esc(j.title || j.url)}</div><div class="job-s">${esc(status)}</div></div>
+      <div class="job-top"><div class="job-t"><span class="job-name">${esc(name)}</span>${size ? `<span class="job-size">· ${esc(size)}</span>` : ''}</div><div class="job-s">${esc(status)}</div></div>
       <div class="meter ${indef ? 'indef' : ''}"><i style="width:${pct}%"></i></div>
-      <div class="job-meta">${esc(j.format.toUpperCase())}${j.item ? ` · song ${esc(j.item)}` : ''} · ${esc(j.url)}</div>
-      ${j.error ? `<p class="err small" style="margin:8px 0 0">${esc(j.error)}</p>` : ''}
+      <div class="job-meta">${esc(j.format.toUpperCase())}${j.song ? ` · ${esc(j.song)}` : ''} · ${esc(j.url)}</div>
+      ${l?.mix ? `<p class="muted small job-note">YouTube Mixes never end, so Nippit takes the first ${MIX_SONGS} songs.</p>` : ''}
+      ${j.error ? `<p class="err small job-note">${esc(j.error)}</p>` : ''}
       <div class="row-act">
         ${running ? `<button class="btn" data-act="job-cancel" data-job="${j.id}">Cancel</button>` : ''}
         ${['failed', 'cancelled', 'partial'].includes(j.status) ? `<button class="btn" data-act="job-retry" data-job="${j.id}">Try again</button>` : ''}

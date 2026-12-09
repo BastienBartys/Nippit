@@ -153,7 +153,10 @@ td.c-bpm { font-weight: 600 }
 .card { border: 1px solid var(--line); border-radius: 12px; padding: 14px 16px; background: var(--bg) }
 .card.warn { border-color: var(--red); background: var(--red-soft) }
 .job-top { display: flex; justify-content: space-between; gap: 12px; align-items: baseline }
-.job-t { font-weight: 500; overflow: hidden; text-overflow: ellipsis; white-space: nowrap }
+.job-t { font-weight: 500; display: flex; gap: 6px; white-space: nowrap }
+.job-name { overflow: hidden; text-overflow: ellipsis }
+.job-size { flex: none; color: var(--mute); font-weight: 400 }
+.job-note { margin: 8px 0 0 }
 .job-s { color: var(--mute); font-size: 13px; white-space: nowrap; font-variant-numeric: tabular-nums }
 .job.failed .job-s, .err { color: var(--red) }
 .meter { height: 3px; background: var(--line); border-radius: 2px; margin: 10px 0 8px; overflow: hidden }

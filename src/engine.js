@@ -3,6 +3,8 @@
 // through the Claude desktop app's `desktop` API (fs + childProcess).
 // Paths are kept with forward slashes inside the app; Windows accepts them.
 
+// How many songs of a YouTube Mix to download: about what YouTube shows when you open one.
+export const MIX_SONGS = 25;
 export const AUDIO_EXT = new Set(['mp3', 'm4a', 'opus', 'ogg', 'webm', 'flac', 'wav', 'aac']);
 export const slash = (p) => String(p).replace(/\\/g, '/');
 export const extOf = (p) => (/\.([^./]+)$/.exec(p)?.[1] || '').toLowerCase();
@@ -320,10 +322,65 @@ export function createEngine(desktop) {
   // ---------- download
 
   /**
-   * Download audio from a YouTube video or playlist into outDir.
+   * Reads a playlist's name and song count before downloading it, without walking an endless
+   * YouTube Mix. Returns { promise, cancel }; the promise resolves null when the link has no
+   * list, or { id, title, count, mix, url, guessed }:
+   *  - count: the number of songs, or null when yt-dlp reports none (a Mix) or couldn't read it
+   *  - mix: true for a Mix, which never ends; download only the first MIX_SONGS of it
+   *  - url: the link to download (the playlist's own page when that's where the count came from)
+   *  - guessed: both reads failed, so mix was decided from the list id
+   * How yt-dlp reports each list type (checked with yt-dlp 2026.12.06):
+   *  - PL…, OLAK5uy_… (albums), RDCLAK5uy_… (YouTube Music): playlist?list=<id> gives a count.
+   *    RDCLAK5uy_ as a watch link gives no count, so the playlist page is read first.
+   *  - Mixes (RD<video id>, RDAMVM…, RDMM…): playlist?list=<id> fails ("This playlist type is
+   *    unviewable"); the watch link gives a "Mix - …" title and no count.
+   */
+  function readPlaylist(url) {
+    let id = '';
+    try { id = new URL(url).searchParams.get('list') || ''; } catch {}
+    const task = { proc: null, cancelled: false };
+    const cancel = () => { task.cancelled = true; task.proc?.kill('SIGTERM').catch(() => {}); };
+    if (!id || !tools.ytdlp) return { promise: Promise.resolve(null), cancel };
+    const page = `https://www.youtube.com/playlist?list=${encodeURIComponent(id)}`;
+    const deadline = Date.now() + 20000;
+    // One flat read, at most 26 entries, its result written to a UTF-8 file (stdout loses non-ASCII on Windows).
+    const read = async (link, ms) => {
+      ms = Math.min(ms, deadline - Date.now());
+      if (task.cancelled || ms < 1000) return null;
+      const file = `${env.tmp}/nippit-pl-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}.txt`;
+      await run(tools.ytdlp.path, [
+        '--flat-playlist', '--yes-playlist', '--playlist-items', ':26', '--simulate', '--quiet', '--no-warnings',
+        '--encoding', 'utf-8', '--print-to-file', 'playlist:%(playlist_count)s\t%(title)s', file, link,
+      ], { timeout: ms, onSpawn: (p) => { task.proc = p; } });
+      task.proc = null;
+      const text = await fs.readFile(file, 'utf8').catch(() => '');
+      fs.rm(file, { force: true }).catch(() => {});
+      const line = text.split(/\r?\n/).filter(Boolean).pop();
+      if (!line) return null;
+      const [count, ...title] = line.split('\t');
+      return { count: /^\d+$/.test(count) && +count > 0 ? +count : null, title: title.join('\t').trim() };
+    };
+    const rdMix = /^RD/.test(id) && !/^RDCLAK/.test(id);
+    const promise = (async () => {
+      const a = await read(page, 12000);
+      if (a?.count) return { id, title: a.title, count: a.count, mix: false, url: page, guessed: false };
+      const b = await read(url, 20000);
+      if (task.cancelled) return null;
+      if (b?.count) return { id, title: b.title, count: b.count, mix: false, url, guessed: false };
+      // no count: a Mix, unless it's a YouTube Music playlist whose page didn't answer in time
+      if (b) return /^RDCLAK/.test(id) ? { id, title: b.title, count: null, mix: false, url: page, guessed: false }
+        : { id, title: b.title, count: null, mix: true, url, guessed: false };
+      return { id, title: '', count: null, mix: rdMix, url, guessed: true };
+    })();
+    return { promise, cancel, cancelled: () => task.cancelled };
+  }
+
+  /**
+   * Download audio from a YouTube video or playlist into outDir. limit > 0 keeps only the
+   * first `limit` songs of a playlist (for Mixes).
    * hooks: progress(pct, title) · item(i, n) · phase(text) · file(path) · line(text)
    */
-  function download(url, { format = 'm4a', playlist = false, outDir }, hooks = {}) {
+  function download(url, { format = 'm4a', playlist = false, outDir, limit = 0 }, hooks = {}) {
     const ffdir = /[\\/]/.test(tools.ffmpeg?.path || '') ? dirName(tools.ffmpeg.path) : null;
     const fmt = {
       m4a: ['-f', 'bestaudio[ext=m4a]/bestaudio', '--audio-format', 'm4a'], // YouTube's own AAC: no re-encode
@@ -353,6 +410,7 @@ export function createEngine(desktop) {
       '--print', 'after_move:NIPPITFILE|%(id)s',
       '--print-to-file', 'after_move:%(id)s\t%(filepath)s', listFile,
       playlist ? '--yes-playlist' : '--no-playlist',
+      ...(playlist && limit ? ['--playlist-items', `:${limit}`] : []), // a Mix: only the first songs
       ...(ffdir ? ['--ffmpeg-location', ffdir] : []),
       url,
     ];
@@ -556,7 +614,7 @@ export function createEngine(desktop) {
   }
 
   return {
-    env, tools, init, expand, native, run, detect, checked, ready, toolProblem, install, updateYtdlp, pickFolder,
+    env, tools, init, expand, native, run, detect, checked, ready, toolProblem, install, updateYtdlp, pickFolder, readPlaylist,
     download, probe, writeTags, trim, decodePCM, extractCover, walk, readClipboard,
     stat: (p) => fs.stat(p),
     showInFolder: (p) => shell.showItemInFolder(native(p)),
