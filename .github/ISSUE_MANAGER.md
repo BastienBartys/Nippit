@@ -49,7 +49,8 @@ Then do what the owner decides.
 - One type label: `bug`, `feature`, `refactor` or `chore`. Add `critical` only when the problem stops the owner from using a core feature (downloading, playing, tagging, trimming).
 - Write in English, whatever language the owner uses.
 - Create with `gh api repos/BastienBartys/Nippit/issues -f title="…" -F body=@issue.md -f "labels[]=feature"`. Claude Code sessions can't use GitHub's GraphQL API, so `gh issue create` and `gh issue list` fail there; use `gh api` (REST) for everything, including edits (`-X PATCH …/issues/N`) and comments (`…/issues/N/comments`). Before creating three or more issues from one idea, show the owner the list of titles first. Without `gh` access, output each issue as Markdown for the owner to paste.
-- Afterwards, reply with each issue's number, title and a one-line summary. Nothing else.
+- Every issue belongs on the owner's GitHub project **master tracker**. Sessions can't reach GitHub Projects (user-level and GraphQL endpoints are blocked), so the project's "Auto-add to project" workflow adds new issues, filtered on `repo:BastienBartys/Nippit`. After creating issues, wait a few seconds, then check each one's timeline for an `added_to_project_v2` event: `gh api "repos/BastienBartys/Nippit/issues/N/timeline?per_page=100" --jq '[.[] | select(.event=="added_to_project_v2")] | length'`. If an issue isn't there, say so in the reply, so the owner can add it by hand and check the workflow.
+- Afterwards, reply with each issue's number, title and a one-line summary, plus the master tracker check if an issue is missing from it. Nothing else.
 
 ## Clarifications from the dev
 
