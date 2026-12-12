@@ -1436,7 +1436,8 @@ function onClick(e) {
   const t = D && S.tracks.get(D.id);
   const job = S.jobs.find((j) => j.id === el.dataset.job);
 
-  if (!act && el.matches('tr[data-id]')) return openDetail(id);
+  // A row toggles its song's panel: clicking the open song's row closes it, like the ×.
+  if (!act && el.matches('tr[data-id]')) return D?.id === id ? closeDetail() : openDetail(id);
   switch (act) {
     case 'sel': return toggleSelect(id, e.shiftKey, e.target.checked);
     case 'sel-all': S.visible.forEach((x) => (e.target.checked ? S.selected.add(x) : S.selected.delete(x))); return render();
