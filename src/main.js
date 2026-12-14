@@ -803,7 +803,7 @@ function bindWave() {
 
 // ------------------------------------------------------------------ AI tagging
 
-async function aiTag(ids) {
+async function aiTag(ids, { byKey = false } = {}) {
   if (!sample) return toast('Tagging with Claude isn’t available here.');
   const tracks = ids.map((id) => S.tracks.get(id)).filter(Boolean);
   if (!tracks.length) return;
@@ -811,6 +811,7 @@ async function aiTag(ids) {
   render();
   try {
     const res = await suggestTags(sample, tracks, (done) => { if (S.modal) { S.modal.done = done; render(); } });
+    if (!S.config.aiOk) { S.config.aiOk = true; saveConfig(); }
     if (!S.modal) return;
     S.modal.rows = res.map((r) => {
       const t = S.tracks.get(r.id);
@@ -826,6 +827,8 @@ async function aiTag(ids) {
     S.modal.error = e?.code === 'rate_limited' ? 'Claude is busy right now. Try again in a minute.'
       : e?.code === 'not_granted' ? 'Nippit wasn’t allowed to ask Claude. You’ll be asked again next time.'
       : (e?.message || String(e));
+    // Claude's permission can only be asked from a click; a held F can't be the very first request.
+    if (byKey && !S.config.aiOk) S.modal.error = 'Click Tag with AI once to let Claude tag your songs. After that, holding F works too.';
   }
   render();
 }
@@ -1045,6 +1048,8 @@ function renderMain() {
   return renderTracks(pl);
 }
 
+const kbd = (k) => `<kbd class="key" aria-hidden="true">${k}</kbd>`;
+
 function renderTracks(pl) {
   const all = [...S.tracks.values()];
   let list = pl ? pl.items.map((id) => S.tracks.get(id)).filter(Boolean) : sortTracks(all, S.sort.key, S.sort.dir);
@@ -1052,27 +1057,26 @@ function renderTracks(pl) {
   S.visible = list.map((t) => t.id);
   const n = S.selected.size;
   const untagged = all.filter((t) => !t.genre || !t.artist).map((t) => t.id);
-  const plOptions = `<select id="pl-add" class="mini-sel" data-act="pl-add" aria-label="Add to playlist"><option value="">Add to playlist…</option>${S.playlists.filter((p) => p !== pl).map((p) => `<option value="${esc(p.id)}">${esc(p.name)}</option>`).join('')}<option value="__new">New playlist</option></select>`;
 
   let actions;
   if (S.confirmTrash && trashTargets().length) {
-    actions = `<span class="sel-n">Move ${plural(trashTargets().length, 'file')} to the trash?</span><button class="btn danger" data-act="trash-yes">Move to trash</button><button class="btn ghost" data-act="trash-no">Cancel</button>`;
+    actions = `<span class="sel-n">Move ${plural(trashTargets().length, 'file')} to the trash?</span><button id="act-trash-yes" class="btn danger" data-act="trash-yes">Move to trash</button><button id="act-trash-no" class="btn ghost" data-act="trash-no">Cancel</button>`;
   } else if (n) {
     actions = `<span class="sel-n">${n} selected</span>
-      ${sample ? '<button class="btn" data-act="ai-sel">Tag with AI</button>' : ''}
-      <button class="btn" data-act="bpm-sel">Measure tempo again</button>
-      <button class="btn" data-act="rename-sel">Rename files</button>
-      ${plOptions}
-      ${pl ? '<button class="btn" data-act="pl-remove">Remove from playlist</button>' : ''}
-      <button class="btn danger" data-act="trash-ask">Move to trash</button>
-      <button class="btn ghost" data-act="sel-clear">Clear</button>`;
+      ${sample ? `<button id="act-ai" class="btn" data-act="ai-sel" title="Hold F">Tag with AI${kbd('F')}</button>` : ''}
+      <button id="act-bpm" class="btn" data-act="bpm-sel">Measure tempo again</button>
+      <button id="act-rename" class="btn" data-act="rename-sel">Rename files</button>
+      <button id="act-pl" class="btn" data-act="pl-pick">Add to playlist${kbd('P')}</button>
+      ${pl ? '<button id="act-plrm" class="btn" data-act="pl-remove">Remove from playlist</button>' : ''}
+      <button id="act-trash" class="btn danger" data-act="trash-ask">Move to trash${kbd('Del')}</button>
+      <button id="act-clear" class="btn ghost" data-act="sel-clear">Clear</button>`;
   } else if (pl) {
     actions = S.confirmDelete
       ? `<span class="sel-n">Delete this playlist? Songs stay in your library.</span><button class="btn danger" data-act="pl-delete-yes">Delete</button><button class="btn ghost" data-act="pl-delete-no">Cancel</button>`
       : `<button class="btn" data-act="pl-bpm">Order by tempo</button><button class="btn primary" data-act="pl-export" ${pl.items.length ? '' : 'disabled'}>Export .m3u8</button><button class="btn ghost" data-act="pl-delete">Delete</button>`;
   } else {
     actions = `<button class="btn" data-act="add-files">Add files</button>
-      ${sample ? `<button class="btn" data-act="ai-untagged" ${untagged.length ? '' : 'disabled'}>Tag with AI${untagged.length ? ` · ${untagged.length} untagged` : ''}</button>` : ''}`;
+      ${sample ? `<button id="act-ai-untagged" class="btn" data-act="ai-untagged" title="Hold F" ${untagged.length ? '' : 'disabled'}>Tag with AI${untagged.length ? ` · ${untagged.length} untagged` : ''}${kbd('F')}</button>` : ''}`;
   }
 
   const title = pl
@@ -1094,7 +1098,7 @@ function renderTracks(pl) {
     <div class="bar">
       ${title}
       <input id="search" class="search" type="search" placeholder="Search, or a tempo like 120-130" value="${esc(S.query)}" aria-label="Search">
-      <button class="btn" data-act="rescan" ${S.scanning ? 'disabled' : ''} title="Look for new, changed or removed songs in your folders"><svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true" class="${S.scanning ? 'spin' : ''}"><path d="M13.5 8a5.5 5.5 0 1 1-1.6-3.9M13.5 2.5v3h-3" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>${S.scanning ? 'Refreshing…' : 'Refresh'}</button>
+      <button class="btn" data-act="rescan" ${S.scanning ? 'disabled' : ''} title="Look for new, changed or removed songs in your folders"><svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true" class="${S.scanning ? 'spin' : ''}"><path d="M13.5 8a5.5 5.5 0 1 1-1.6-3.9M13.5 2.5v3h-3" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>${S.scanning ? 'Refreshing…' : 'Refresh'}${kbd('R')}</button>
       <div class="actions">${actions}</div>
     </div>
     ${sub}
@@ -1305,7 +1309,7 @@ function renderDetail() {
     </div>
 
     <form id="tags" class="d-sec">
-      <div class="sec-h"><h3>Tags</h3>${sample ? '<button class="btn ghost" type="button" data-act="ai-one">Ask Claude</button>' : ''}</div>
+      <div class="sec-h"><h3>Tags</h3>${sample ? '<button id="ai-one" class="btn ghost" type="button" data-act="ai-one">Ask Claude</button>' : ''}</div>
       <div class="fields">
         ${['title', 'artist', 'album', 'year', 'genre', 'style', 'mood'].map((f) => `<label class="${f === 'title' || f === 'artist' || f === 'album' ? 'wide' : ''}">${LABEL[f]}<input id="f-${f}" type="text" value="${esc(dr[f])}" data-field="${f}" spellcheck="false"></label>`).join('')}
       </div>
@@ -1349,6 +1353,7 @@ function renderModal() {
     return;
   }
   if (m.kind === 'rename') return renderRenameReview(box, m);
+  if (m.kind === 'pick') return renderPick(box, m);
   const on = m.rows.filter((r) => r.on).length;
   box.innerHTML = `<div class="sheet">
     <div class="sheet-h"><h2>Review the changes</h2>
@@ -1364,6 +1369,35 @@ function renderModal() {
     }).join('')}</div>
     <div class="sheet-f"><button class="btn ghost" data-act="modal-close">Cancel</button>${m.rows.length ? `<button class="btn primary" data-act="rv-apply" ${on ? '' : 'disabled'}>${esc(aiApplyLabel(m))}</button>` : ''}</div>
   </div>`;
+}
+
+// A small list dialog: Up/Down move, Enter or a click picks, Escape closes. #18 reuses it for Alt+P.
+function renderPick(box, m) {
+  box.innerHTML = `<div class="sheet small" role="dialog" aria-label="${esc(m.title)}">
+    <div class="sheet-h"><h2>${esc(m.title)}</h2>${m.text ? `<p>${esc(m.text)}</p>` : ''}</div>
+    <div class="sheet-b pick">${m.items.map((it, i) => `<button class="pick-i ${i === m.i ? 'on' : ''}" data-act="pick" data-i="${i}"><span>${esc(it.label)}</span><span class="muted">${esc(it.sub || '')}</span></button>`).join('')}</div>
+    <div class="sheet-f"><button class="btn ghost" data-act="modal-close">Cancel</button></div></div>`;
+}
+
+function choose(i) {
+  const m = S.modal;
+  if (m?.kind !== 'pick' || !m.items[i]) return;
+  S.modal = null;
+  m.items[i].pick();
+}
+
+// P, or the Add to playlist button: add the selection (else the open song) to a playlist.
+function pickPlaylist() {
+  const ids = S.selected.size ? [...S.selected] : detailShown() ? [D.id] : [];
+  if (!ids.length) return;
+  const here = currentPlaylist();
+  const items = S.playlists.filter((p) => p !== here).map((p) => ({
+    label: p.name, sub: plural(p.items.length, 'song'),
+    pick: () => { addToPlaylist(p, ids); S.selected.clear(); render(); },
+  }));
+  items.push({ label: 'New playlist', sub: '', pick: () => { const p = newPlaylist(ids); S.selected.clear(); switchView(`pl:${p.id}`); render(); $('#pl-name')?.select(); } });
+  S.modal = { kind: 'pick', title: 'Add to playlist', text: `${plural(ids.length, 'song')}`, items, i: 0 };
+  render();
 }
 
 function renderRenameReview(box, m) {
@@ -1409,6 +1443,8 @@ function bindUI() {
   document.addEventListener('input', onInput);
   document.addEventListener('submit', onSubmit);
   document.addEventListener('keydown', onKey);
+  document.addEventListener('keyup', (e) => { if (e.key.toLowerCase() === 'f') holdEnd(); });
+  window.addEventListener('blur', holdEnd);
 
   const a = audio();
   for (const ev of ['play', 'pause', 'ended']) a.addEventListener(ev, () => { if (ev === 'ended') S.playing = null; schedule(); });
@@ -1464,11 +1500,13 @@ function onClick(e) {
     case 'ai-untagged': return aiTag([...S.tracks.values()].filter((x) => !x.genre || !x.artist).map((x) => x.id));
     case 'ai-one': return aiTag([D.id]);
     case 'bpm-sel': return queueAnalysis([...S.selected], true);
-    case 'trash-ask': S.confirmTrash = true; return render();
+    case 'trash-ask': S.confirmTrash = true; render(); return $('#act-trash-yes')?.focus();
     case 'trash-no': S.confirmTrash = false; return render();
     case 'trash-yes': return trashSelected();
     case 'pl-new': { const p = newPlaylist(); switchView(`pl:${p.id}`); render(); $('#pl-name')?.select(); return; }
     case 'pl-remove': return removeFromPlaylist([...S.selected]);
+    case 'pl-pick': return pickPlaylist();
+    case 'pick': return choose(+el.dataset.i);
     case 'pl-bpm': { const p = currentPlaylist(); const asc = !p.bpmAsc; p.bpmAsc = asc; p.items = sortTracks(p.items.map((x) => S.tracks.get(x)).filter(Boolean), 'bpm', asc ? 1 : -1).map((x) => x.id); persist(); toast(asc ? 'Slowest to fastest' : 'Fastest to slowest'); return render(); }
     case 'pl-export': return exportPlaylist(currentPlaylist());
     case 'pl-delete': S.confirmDelete = true; return render();
@@ -1515,14 +1553,6 @@ function onClick(e) {
 
 function onChange(e) {
   const el = e.target;
-  if (el.id === 'pl-add' && el.value) {
-    const ids = [...S.selected];
-    if (el.value === '__new') { const p = newPlaylist(ids); S.selected.clear(); switchView(`pl:${p.id}`); render(); $('#pl-name')?.select(); return; }
-    const p = S.playlists.find((x) => x.id === el.value);
-    if (p) addToPlaylist(p, ids);
-    S.selected.clear();
-    return render();
-  }
   if (el.id === 'fade-in' || el.id === 'fade-out') { D[el.id === 'fade-in' ? 'fadeIn' : 'fadeOut'] = +el.value; return render(); }
   if (el.id === 'f-rename') { D.rename = el.checked; return; }
   if (el.id === 'set-fold') { S.config.fold = el.checked; saveConfig(); return render(); }
@@ -1554,22 +1584,31 @@ function onKey(e) {
   const shown = detailShown();
   const typing = /^(INPUT|SELECT|TEXTAREA)$/.test(document.activeElement?.tagName || '');
   const list = !S.modal && (S.view === 'library' || S.view.startsWith('pl:'));
+  const barEl = document.activeElement?.closest?.('.actions [id^="act-"]');
+  if (S.modal?.kind === 'pick' && !e.ctrlKey && !e.metaKey) {
+    const m = S.modal;
+    if (e.key === 'ArrowDown' || e.key === 'ArrowUp') { e.preventDefault(); m.i = Math.max(0, Math.min(m.items.length - 1, m.i + (e.key === 'ArrowDown' ? 1 : -1))); return render(); }
+    if (e.key === 'Enter' && !document.activeElement?.closest('#modal button:not(.pick-i)')) { e.preventDefault(); if (!e.repeat) choose(m.i); return; }
+  }
   if (e.key === 'Escape') {
     if (S.modal) { if (S.modal.phase !== 'saving') { S.modal = null; render(); } return; }
     if (typing) return;
-    // One thing per press: the confirmation, then the selection, then the panel.
+    // One thing per press: the confirmation, the highlighted button, the selection, the panel.
     if (trashTargets().length || S.confirmDelete) { S.confirmTrash = S.confirmDelete = false; return render(); }
+    if (barEl) return barEl.blur();
     if (list && S.selected.size) { S.selected.clear(); S.lastClicked = S.cursor = null; return render(); }
     if (shown) return closeDetail();
     return;
   }
+  if (e.key.toLowerCase() === 'f' && !e.ctrlKey && !e.metaKey && !e.altKey && !typing) holdStart(e);
   if (typing) return;
   const ctrl = e.metaKey || e.ctrlKey;
-  if (e.key === ' ' && (shown || S.playing)) { e.preventDefault(); togglePlay(S.playing || D.id); }
+  if (e.key === ' ' && (shown || S.playing) && !barEl) { e.preventDefault(); togglePlay(S.playing || D.id); }
   if (ctrl && e.key.toLowerCase() === 'f') { e.preventDefault(); $('#search')?.focus(); }
   if (!ctrl && e.key.toLowerCase() === 't' && shown) tap();
   if (!list) return;
-  if (e.key === 'ArrowDown' || e.key === 'ArrowUp') { e.preventDefault(); return arrow(e.key === 'ArrowDown' ? 1 : -1, e.shiftKey); }
+  if (e.key === 'ArrowDown' || e.key === 'ArrowUp') { e.preventDefault(); barEl?.blur(); return arrow(e.key === 'ArrowDown' ? 1 : -1, e.shiftKey); }
+  if (e.key === 'ArrowRight' || e.key === 'ArrowLeft') return barStep(e.key === 'ArrowRight' ? 1 : -1, barEl, e);
   if (ctrl && e.key.toLowerCase() === 'a') {
     e.preventDefault();
     S.visible.forEach((x) => S.selected.add(x));
@@ -1583,13 +1622,72 @@ function onKey(e) {
     if (!ids.length) return;
     if (currentPlaylist()) return removeFromPlaylist(ids);
     S.confirmTrash = S.selected.size ? true : ids;
-    return render();
+    render();
+    return $('#act-trash-yes')?.focus();
   }
-  // Enter confirms the trash, unless a focused button is about to take it (Cancel, say).
-  if (e.key === 'Enter' && trashTargets().length && !e.repeat && !document.activeElement?.closest('button,a')) {
+  if (e.key === 'Enter') {
     e.preventDefault();
-    return trashSelected();
+    if (e.repeat) return;
+    if (barEl) return barEl.click();                 // the highlighted button
+    if (trashTargets().length) return trashSelected();
+    // Otherwise Enter adds or removes the current song, like Ctrl-click.
+    const id = [S.cursor, shown ? D.id : null].find((x) => x != null && S.visible.includes(x));
+    if (id != null) toggleSelect(id, false, !S.selected.has(id));
+    return;
   }
+  if (ctrl || e.altKey) return;
+  if (e.key.toLowerCase() === 'r') { if (!S.scanning && !e.repeat) scan({ manual: true }); return; }
+  if (e.key.toLowerCase() === 'p') { if (!e.repeat) pickPlaylist(); return; }
+}
+
+// Left/Right walk through the selection bar's buttons (or Move to trash / Cancel), without wrapping.
+function barStep(step, current, e) {
+  const btns = [...document.querySelectorAll('.actions [id^="act-"]:not(:disabled)')];
+  if (!btns.length || (!S.selected.size && !trashTargets().length)) return;
+  e.preventDefault();
+  if (!current) return step > 0 ? btns[0].focus() : undefined;
+  const i = btns.indexOf(current) + step;
+  if (i >= 0 && i < btns.length) btns[i].focus();
+}
+
+// ---- hold F to tag with AI: an outline fills around the button; letting go early empties it.
+const HOLD_MS = 800;
+let hold = null;
+
+function holdTarget() {
+  if (S.modal || !sample || !(S.view === 'library' || S.view.startsWith('pl:'))) return null;
+  if (S.selected.size) return { el: $('#act-ai'), ids: () => [...S.selected] };
+  if (detailShown()) return { el: $('#ai-one'), ids: () => [D.id] };
+  const b = $('#act-ai-untagged');
+  return b && !b.disabled ? { el: b, ids: () => [...S.tracks.values()].filter((x) => !x.genre || !x.artist).map((x) => x.id) } : null;
+}
+
+function holdStart(e) {
+  e.preventDefault();
+  if (e.repeat || hold?.down) return;
+  const target = holdTarget();
+  if (!target?.el) return;
+  hold = { down: true, p: hold?.p || 0, id: target.el.id, ids: target.ids, last: performance.now() };
+  requestAnimationFrame(holdTick);
+}
+
+function holdEnd() { if (hold) hold.down = false; }
+
+function holdTick(now) {
+  if (!hold) return;
+  const dt = now - hold.last; hold.last = now;
+  hold.p = Math.max(0, Math.min(1, hold.p + (hold.down ? dt / HOLD_MS : -dt / 200)));
+  const el = document.getElementById(hold.id);
+  if (el) { el.classList.toggle('hold', hold.p > 0); el.style.setProperty('--p', hold.p.toFixed(3)); }
+  if (hold.p >= 1) {
+    const ids = hold.ids();
+    hold = null;
+    el?.classList.remove('hold');
+    if (ids.length) aiTag(ids, { byKey: true });
+    return;
+  }
+  if (hold.p <= 0 && !hold.down) { hold = null; el?.classList.remove('hold'); return; }
+  requestAnimationFrame(holdTick);
 }
 
 // Up/Down move to the next song and open it, like a plain click. With Shift they move the end of a

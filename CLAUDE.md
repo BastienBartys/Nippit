@@ -30,7 +30,7 @@ Read this file before working on an issue. The README is for people; this file i
 - `D` is the state of the open detail panel, including `D.draft`, the unsaved tag edits. Don't re-render the detail panel during a waveform drag: `renderDetail` returns early while `#wave` has `data-drag`.
 - The detail panel is hidden (not closed) in Settings: `detailShown()` decides, and `D` survives. Its width is the `--detail-w` variable on `#app`; `style.css` clamps it (panel ≥ 320 px, library ≥ 420 px). The resize handle `#detail-edge` sits outside `#detail` so redraws never replace it mid-drag.
 - The library shows before the tools check finishes, so nothing may assume ffmpeg is there. In `engine.js`, get a tool's path with `need(name)`, which throws a plain "isn't installed / still looking" message, never `tools.x.path`. In `main.js`, `engine.checked()` says whether the first check is done, and `engine.toolProblem(name)` gives the message. The panel's waveform and cover load through `loadMedia()`, which `checkTools()` calls again after detection or an install.
-- Events are delegated on `document` and routed by `data-act`, `data-view` and `data-sort` in `onClick`, `onChange`, `onInput` and `onSubmit`. To add a button, give it a `data-act` and add a `case`. Keyboard shortcuts live in `onKey()`; they skip text fields and act on songs only in the library and playlists. Selection keeps an anchor (`S.lastClicked`) and a moving end (`S.cursor`) shared by Shift-click and Shift + arrows.
+- Events are delegated on `document` and routed by `data-act`, `data-view` and `data-sort` in `onClick`, `onChange`, `onInput` and `onSubmit`. To add a button, give it a `data-act` and add a `case`. Keyboard shortcuts live in `onKey()`; they skip text fields and act on songs only in the library and playlists. Selection keeps an anchor (`S.lastClicked`) and a moving end (`S.cursor`) shared by Shift-click and Shift + arrows. Selection-bar buttons have stable `act-…` ids so Left/Right can move real focus across them; `renderPick()` is the small list dialog (P, and later Alt+P).
 - **Escape every value** that comes from files, tags, yt-dlp, Claude or the user with `esc()` before it goes into an HTML string (attributes included), or set it with `textContent`.
 
 ## Data and files on disk
@@ -43,7 +43,8 @@ Read this file before working on an issue. The README is for people; this file i
   .nippit/library.json      track index { version: 1, tracks: [...] }
   .nippit/playlists.json    { version: 1, playlists: [{ id, name, items: [trackId] }] }
   .nippit/originals/        untrimmed backups (elsewhere/... for tracks outside the music folder)
-~/.nippit/config.json       { musicDir, downloadDir, format, wholePlaylist, fold, quickAdd, detailWidth, aiRename }
+~/.nippit/config.json       { musicDir, downloadDir, format, wholePlaylist, fold, quickAdd, detailWidth, aiRename, aiOk }
+                            aiOk = a Claude call has succeeded once, so a held F can start tagging.
                             downloadDir "" = the music folder. Before #5 it meant <music folder>/YouTube; on start, if
                             YouTube/ still holds audio, the library offers to move it (checkYouTubeFolder, moveYouTube)
 %LOCALAPPDATA%/Nippit/bin   Windows: yt-dlp.exe, ffmpeg.exe, ffprobe.exe installed by Nippit

@@ -18,13 +18,18 @@ Nippit is a Claude artifact you install as a desktop app from the Claude desktop
 
 ## Keyboard
 
-In the library and in playlists (not while you're typing in a field):
+In the library and in playlists (not while you're typing in a field). Buttons show their key.
 
 - **Up / Down**: open the previous or next song, like clicking its row.
 - **Shift + Up / Down**: select songs from where you started; going back shrinks the selection.
+- **Enter**: add the current song to the selection, or take it out.
 - **Ctrl+A**: select every song on screen.
-- **Escape**: close a dialog, then a confirmation, then clear the selection, then close the song panel, one per press.
-- **Delete / Backspace**: move the selected songs (or the open song) to the trash, after confirming; **Enter** confirms. In a playlist, they remove the songs from the playlist instead, and the files stay.
+- **Left / Right**: with songs selected, move along the buttons above the list; **Enter** presses the highlighted one.
+- **Hold F**: tag with AI. An outline fills around the button; let go early to cancel. It tags the selection, else the open song, else the untagged songs. The very first time, click Tag with AI instead, so Claude can ask for permission.
+- **P**: add the selection (or the open song) to a playlist.
+- **R**: refresh the library.
+- **Delete / Backspace**: move the selected songs (or the open song) to the trash. "Move to trash" is highlighted: **Enter** confirms, **Left / Right** switch to Cancel. In a playlist, they remove the songs from the playlist instead, and the files stay.
+- **Escape**: close a dialog, then a confirmation or highlighted button, then clear the selection, then close the song panel, one per press.
 - **Space**: play or pause. **Ctrl+F**: search. **T**: tap the tempo of the open song.
 
 ## Folder layout

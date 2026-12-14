@@ -50,6 +50,14 @@ input[type=checkbox] { accent-color: var(--red); width: 15px; height: 15px; marg
 .btn.ghost:hover { background: var(--hover) }
 .btn.big { height: 44px; padding: 0 20px; font-size: 15px }
 .btn:disabled { opacity: .4; cursor: default }
+.key { font: 500 11px/16px var(--sans, inherit); color: var(--mute); border: 1px solid var(--line-2); border-radius: 4px; padding: 0 4px; margin-left: 2px }
+/* hold F: an outline fills clockwise around the Tag with AI button as --p goes from 0 to 1 */
+.btn.hold { position: relative; box-shadow: 0 0 0 4px var(--red-soft) }
+.btn.hold::after {
+  content: ''; position: absolute; inset: -4px; border-radius: 12px; padding: 3px; pointer-events: none;
+  background: conic-gradient(var(--red) calc(var(--p, 0) * 360deg), transparent 0);
+  -webkit-mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0); -webkit-mask-composite: xor; mask-composite: exclude;
+}
 .check { display: inline-flex; align-items: center; gap: 7px; font-size: 13px; color: var(--mute); white-space: nowrap; cursor: pointer }
 
 /* gate */
@@ -225,6 +233,11 @@ pre.log { margin: 10px 0 0; max-height: 220px; overflow: auto; background: var(-
 .sheet-h p { margin: 0; color: var(--mute) }
 .sheet-b { overflow: auto; padding: 6px 24px 10px }
 .sheet-f { display: flex; justify-content: flex-end; gap: 8px; padding: 14px 24px; border-top: 1px solid var(--line) }
+.sheet.small { width: min(380px, 100%) }
+.pick { display: flex; flex-direction: column; gap: 2px; padding-bottom: 14px }
+.pick-i { display: flex; justify-content: space-between; gap: 12px; width: 100%; padding: 10px 12px; border: 0; border-radius: 8px; background: none; color: inherit; font: inherit; text-align: left; cursor: pointer }
+.pick-i:hover { background: var(--hover) }
+.pick-i.on { background: var(--red-soft) }
 .rv { display: grid; grid-template-columns: 22px minmax(0, 1fr); gap: 12px; padding: 12px 0; border-bottom: 1px solid var(--line); cursor: pointer }
 .rv-name { font-weight: 500; display: flex; gap: 8px; align-items: baseline; justify-content: space-between }
 .rv-name span:first-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap }
@@ -257,4 +270,4 @@ pre.log { margin: 10px 0 0; max-height: 220px; overflow: auto; background: var(-
 @media (prefers-reduced-motion: reduce) { .status .dot, .meter.indef i { animation: none } .meter i, .detail-edge::after { transition: none } }
 .spin { animation: spin 0.9s linear infinite }
 @keyframes spin { to { transform: rotate(360deg) } }
-@media (prefers-reduced-motion: reduce) { .spin { animation: none } }
+@media (prefers-reduced-motion: reduce) { .spin { animation: none } .btn.hold { box-shadow: none } }
