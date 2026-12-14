@@ -131,7 +131,7 @@ table.tracks { width: 100%; border-collapse: collapse; table-layout: fixed }
 .tracks tr.sel td { background: var(--red-soft) }
 .tracks tr.cur td { background: var(--panel) }
 .tracks tr.cur td:first-child { box-shadow: inset 3px 0 0 var(--red) }
-.c-sel { width: 36px } .c-play { width: 38px } .c-n { width: 40px; color: var(--mute) }
+.c-sel { width: 36px } .c-sel input { display: block } .c-play { width: 38px } .c-n { width: 40px; color: var(--mute) }
 .c-year { width: 62px } .c-genre { width: 118px } .c-mood { width: 110px }
 .c-bpm { width: 76px; text-align: right !important } .c-time { width: 64px; text-align: right !important }
 td.c-title { font-weight: 500 }

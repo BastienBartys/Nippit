@@ -1442,10 +1442,12 @@ function onClick(e) {
 
   // Shift-click selects a range from the anchor, Ctrl-click adds or removes one song; neither touches the panel.
   // A plain click toggles its song's panel: clicking the open song's row closes it, like the ×.
+  // As in Explorer, a plain click also drops the selection; then it opens the song (never closes it).
   if (!act && el.matches('tr[data-id]')) {
     if (e.shiftKey) return selectRange(id);
     if (e.ctrlKey || e.metaKey) return toggleSelect(id, false, !S.selected.has(id));
     S.lastClicked = id;
+    if (S.selected.size) { S.selected.clear(); S.confirmTrash = false; return D?.id === id ? render() : openDetail(id); }
     return D?.id === id ? closeDetail() : openDetail(id);
   }
   switch (act) {
