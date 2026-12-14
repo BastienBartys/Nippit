@@ -456,6 +456,20 @@ async function runJobs() {
   else {
     job.status = job.files.length ? 'partial' : 'failed';
     job.error = (r.lastError || r.error?.message || 'yt-dlp stopped with an error.').replace(/;?\s*please report this issue[\s\S]*$/i, '').slice(0, 280);
+    if (/HTTP Error 403/i.test(job.error)) {
+      // YouTube refuses some requests at random, more often without a JavaScript runtime: try once more.
+      if (!job.retried && job.status === 'failed') {
+        job.retried = true;
+        job.status = 'queued';
+        job.error = '';
+        job.log.push('YouTube refused the download (HTTP 403). Trying once more in a few seconds.');
+        jobRunning = false;
+        schedule();
+        setTimeout(runJobs, 4000);
+        return;
+      }
+      if (!engine.tools.js) job.error += ' Nippit found no JavaScript runtime, which YouTube now expects. Install Node.js or Deno, then press Check again in Settings.';
+    }
   }
   jobRunning = false;
   scan(); // safety net: index anything yt-dlp saved that we didn't hear about
@@ -1168,7 +1182,7 @@ function renderDownloads() {
   const jobs = S.jobs.map((j) => {
     const running = j.status === 'downloading';
     const status = {
-      queued: engine.ready() ? 'Waiting' : 'Waiting for yt-dlp and ffmpeg',
+      queued: !engine.ready() ? 'Waiting for yt-dlp and ffmpeg' : j.retried ? 'YouTube refused it. Trying once more' : 'Waiting',
       downloading: j.phase || [j.item, j.pct != null && `${Math.round(j.pct)}%`].filter(Boolean).join(' · ') || 'Starting',
       done: `Done · ${plural(j.files.length, 'song')}`, partial: `Stopped · ${plural(j.files.length, 'song')} saved`,
       failed: 'Failed', cancelled: 'Cancelled',
@@ -1208,7 +1222,8 @@ function toolsCard() {
   return `<div class="card set ${engine.ready() ? '' : 'warn'}">
     <h3>yt-dlp and ffmpeg</h3>
     <p>Nippit uses yt-dlp to download and ffmpeg to convert, tag and trim. ${engine.ready() ? 'yt-dlp updates itself each time Nippit opens.' : 'Install them once and Nippit takes care of the rest.'}</p>
-    <dl class="tools">${row('yt-dlp', tl.ytdlp)}${row('ffmpeg', tl.ffmpeg)}${row('ffprobe', tl.ffprobe)}</dl>
+    <dl class="tools">${row('yt-dlp', tl.ytdlp)}${row('ffmpeg', tl.ffmpeg)}${row('ffprobe', tl.ffprobe)}
+      <dt>JavaScript</dt><dd>${tl.js ? `<span class="ok">Ready</span> · ${esc(tl.js.version)}` : engine.checked() ? '<span class="err">Not found</span> · YouTube may refuse some downloads. Install Node.js or Deno, then press Check again.' : 'Looking…'}</dd></dl>
     ${S.toolsBusy && S.toolStep ? toolProgress(S.toolStep) : ''}
     ${!S.toolsBusy && S.toolNote && !engine.ready() ? `<p class="tool-note ${S.toolNote.error ? 'err' : ''}" role="alert">${esc(S.toolNote.text)}</p>` : ''}
     <div class="line">

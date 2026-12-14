@@ -12,6 +12,7 @@ Read this file before working on an issue. The README is for people; this file i
 - Declared capabilities: `desktop` and `sample`. The permissions manifest in `index.html` lists `full-access`, `shortcuts` and `notifications`. A page can only use what is declared.
 - **There's no build step, no npm, no bundler and no framework.** Don't add any. The files in the repo are exactly the files the artifact serves.
 - The external programs are yt-dlp, ffmpeg and ffprobe, which run on the owner's machine. `engine.js` finds them on PATH, in the WinGet Links folder, in Homebrew's folders, and similar places. On Windows, "Install missing tools" doesn't use winget (its Delivery Optimization downloads can stall forever, #1): it downloads from the official GitHub releases with Windows' own `curl.exe`, checks SHA-256 with `certutil`, unpacks with Windows' `tar.exe`, and saves to `%LOCALAPPDATA%\Nippit\bin`, which `candidates()` checks last. It calls these by their `System32` path because Git's `tar` can't read zips.
+- yt-dlp needs a JavaScript runtime to answer YouTube's challenges; without one, YouTube refuses some downloads with a 403. `engine.js` finds Deno, Node or Bun (`locateJs()`, `tools.js`, optional, not part of `ready()`) and passes it with `--js-runtimes name:path` (`jsArgs()`) to every yt-dlp call that talks to YouTube. yt-dlp's own builds already include the challenge scripts (`yt_dlp_ejs`). `runJobs()` retries a 403 once by itself.
 
 ## Files
 

@@ -30,7 +30,9 @@ export function cleanArtist(artist) {
 export function createEngine(desktop) {
   const { fs, childProcess, os, shell } = desktop;
   const env = { platform: '', home: '', tmp: '' };
-  const tools = { ytdlp: null, ffmpeg: null, ffprobe: null };
+  // js: the JavaScript runtime yt-dlp uses to answer YouTube's challenges. Optional: without one,
+  // YouTube refuses some downloads with "HTTP Error 403: Forbidden".
+  const tools = { ytdlp: null, ffmpeg: null, ffprobe: null, js: null };
   const win = () => env.platform === 'win32';
   const native = (p) => (win() ? slash(p).replace(/\//g, '\\') : p);
 
@@ -80,9 +82,11 @@ export function createEngine(desktop) {
 
   function candidates(name) {
     const h = env.home;
-    if (win()) return [name, `${h}/AppData/Local/Microsoft/WinGet/Links/${name}.exe`, `${h}/scoop/shims/${name}.exe`, `C:/ProgramData/chocolatey/bin/${name}.exe`, `${binDir()}/${name}.exe`];
-    if (env.platform === 'darwin') return [`/opt/homebrew/bin/${name}`, `/usr/local/bin/${name}`, name, `${h}/.local/bin/${name}`];
-    return [name, `/usr/local/bin/${name}`, `/usr/bin/${name}`, `${h}/.local/bin/${name}`];
+    // where the JavaScript runtimes' own installers put them
+    const own = { deno: `${h}/.deno/bin/deno`, bun: `${h}/.bun/bin/bun`, node: win() ? 'C:/Program Files/nodejs/node' : '' }[name];
+    if (win()) return [name, `${h}/AppData/Local/Microsoft/WinGet/Links/${name}.exe`, `${h}/scoop/shims/${name}.exe`, `C:/ProgramData/chocolatey/bin/${name}.exe`, ...(own ? [`${own}.exe`] : []), `${binDir()}/${name}.exe`];
+    if (env.platform === 'darwin') return [`/opt/homebrew/bin/${name}`, `/usr/local/bin/${name}`, name, `${h}/.local/bin/${name}`, ...(own ? [own] : [])];
+    return [name, `/usr/local/bin/${name}`, `/usr/bin/${name}`, `${h}/.local/bin/${name}`, ...(own ? [own] : [])];
   }
   async function locate(name, flag) {
     for (const path of candidates(name)) {
@@ -95,11 +99,19 @@ export function createEngine(desktop) {
     return null;
   }
   async function detect() {
-    const [y, f, p] = await Promise.all([locate('yt-dlp', '--version'), locate('ffmpeg', '-version'), locate('ffprobe', '-version')]);
-    tools.ytdlp = y; tools.ffmpeg = f; tools.ffprobe = p;
+    const [y, f, p, js] = await Promise.all([locate('yt-dlp', '--version'), locate('ffmpeg', '-version'), locate('ffprobe', '-version'), locateJs()]);
+    tools.ytdlp = y; tools.ffmpeg = f; tools.ffprobe = p; tools.js = js;
     detected = true;
     return tools;
   }
+  // yt-dlp only looks for Deno on PATH by itself; Nippit also finds Node and Bun, and their usual folders.
+  async function locateJs() {
+    const found = await Promise.all(['deno', 'node', 'bun'].map((name) => locate(name, '--version').then((t) => t && { ...t, name })));
+    const t = found.find(Boolean);
+    return t && { ...t, version: `${t.name} ${t.version.replace(/^(deno\s+|v)/, '').split(/\s/)[0]}` };
+  }
+  // "--js-runtimes node:C:\Program Files\nodejs\node.exe" (yt-dlp splits at the first colon)
+  const jsArgs = () => (tools.js ? ['--js-runtimes', /[\\/]/.test(tools.js.path) ? `${tools.js.name}:${native(tools.js.path)}` : tools.js.name] : []);
   let detected = false;
   /** True once the first tools check has finished (until then, a missing tool may still turn up). */
   const checked = () => detected;
@@ -349,7 +361,7 @@ export function createEngine(desktop) {
       if (task.cancelled || ms < 1000) return null;
       const file = `${env.tmp}/nippit-pl-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}.txt`;
       await run(tools.ytdlp.path, [
-        '--flat-playlist', '--yes-playlist', '--playlist-items', ':26', '--simulate', '--quiet', '--no-warnings',
+        ...jsArgs(), '--flat-playlist', '--yes-playlist', '--playlist-items', ':26', '--simulate', '--quiet', '--no-warnings',
         '--encoding', 'utf-8', '--print-to-file', 'playlist:%(playlist_count)s\t%(title)s', file, link,
       ], { timeout: ms, onSpawn: (p) => { task.proc = p; } });
       task.proc = null;
@@ -412,6 +424,7 @@ export function createEngine(desktop) {
       playlist ? '--yes-playlist' : '--no-playlist',
       ...(playlist && limit ? ['--playlist-items', `:${limit}`] : []), // a Mix: only the first songs
       ...(ffdir ? ['--ffmpeg-location', ffdir] : []),
+      ...jsArgs(),
       url,
     ];
     let proc = null, cancelled = false, lastError = '';
