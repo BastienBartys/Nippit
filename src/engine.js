@@ -423,6 +423,8 @@ export function createEngine(desktop) {
       '--print-to-file', 'after_move:%(id)s\t%(filepath)s', listFile,
       playlist ? '--yes-playlist' : '--no-playlist',
       ...(playlist && limit ? ['--playlist-items', `:${limit}`] : []), // a Mix: only the first songs
+      // 2 to 5 seconds between a playlist's songs: back-to-back requests get more HTTP 403s from YouTube
+      ...(playlist ? ['--sleep-interval', '2', '--max-sleep-interval', '5'] : []),
       ...(ffdir ? ['--ffmpeg-location', ffdir] : []),
       ...jsArgs(),
       url,
@@ -442,6 +444,7 @@ export function createEngine(desktop) {
         tryRead(5);
       }
       else if ((m = /Downloading item (\d+) of (\d+)/.exec(line))) hooks.item?.(+m[1], +m[2]);
+      else if (/^\[download\] Sleeping /.test(line)) hooks.phase?.('Waiting for YouTube'); // our pause, or one YouTube asks for
       else if ((m = /^\[(ExtractAudio|EmbedThumbnail|Metadata|ThumbnailsConvertor|FixupM4a|MoveFiles)\]/.exec(line))) hooks.phase?.(m[1] === 'ExtractAudio' ? 'Converting' : 'Tagging');
       else if (/^ERROR:/.test(line)) lastError = line.replace(/^ERROR:\s*/, '');
     };

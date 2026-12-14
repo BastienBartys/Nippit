@@ -409,10 +409,19 @@ function enqueueAll(text, opts = {}) {
 }
 
 let jobRunning = false;
+// A pause of 2 to 5 seconds between downloads: YouTube refuses more requests (HTTP 403) when they come
+// back to back. Inside a playlist, yt-dlp pauses between songs itself (engine.download).
+let nextStart = 0, pauseTimer = null;
+const pauseAfterJob = () => { nextStart = Date.now() + 2000 + Math.random() * 3000; };
 async function runJobs() {
   if (jobRunning || !engine.ready()) return;
   const job = [...S.jobs].reverse().find((j) => j.status === 'queued');
   if (!job) return;
+  const wait = nextStart - Date.now();
+  if (wait > 0) {
+    if (!pauseTimer) pauseTimer = setTimeout(() => { pauseTimer = null; runJobs(); }, wait);
+    return;
+  }
   jobRunning = true;
   job.status = 'downloading';
   Object.assign(job, { list: null, item: '', pct: 0, phase: '', song: '', error: '' });
@@ -464,14 +473,15 @@ async function runJobs() {
         job.error = '';
         job.log.push('YouTube refused the download (HTTP 403). Trying once more in a few seconds.');
         jobRunning = false;
+        nextStart = Date.now() + 4000;
         schedule();
-        setTimeout(runJobs, 4000);
-        return;
+        return runJobs();
       }
       if (!engine.tools.js) job.error += ' Nippit found no JavaScript runtime, which YouTube now expects. Install Node.js or Deno, then press Check again in Settings.';
     }
   }
   jobRunning = false;
+  pauseAfterJob();
   scan(); // safety net: index anything yt-dlp saved that we didn't hear about
   if (job.status === 'done') notify(`Downloaded ${job.files.length > 1 ? plural(job.files.length, 'song') : job.title || 'your song'}`);
   schedule();
@@ -573,7 +583,8 @@ async function quickAdd() {
 }
 
 function notify(body) {
-  desktop.notification.show({ body: body.slice(0, 300) }).catch(() => toast(body));
+  // never throws: runJobs() notifies before starting the next download
+  try { desktop.notification.show({ body: body.slice(0, 300) }).catch(() => toast(body)); } catch { toast(body); }
 }
 
 // ------------------------------------------------------------------ playback
