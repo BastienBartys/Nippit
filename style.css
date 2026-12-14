@@ -239,6 +239,8 @@ pre.log { margin: 10px 0 0; max-height: 220px; overflow: auto; background: var(-
 .pick-i:hover { background: var(--hover) }
 .pick-i.on { background: var(--red-soft) }
 .more { position: relative }
+.more .btn[aria-expanded="true"] { border-color: var(--ink); background: var(--hover) }
+.more .btn[aria-expanded="true"] svg { transform: rotate(180deg) }
 .menu { position: absolute; right: 0; top: calc(100% + 6px); z-index: 5; min-width: 230px; display: flex; flex-direction: column; gap: 2px; padding: 4px; background: var(--bg); border: 1px solid var(--line-2); border-radius: 10px; box-shadow: var(--shadow) }
 .menu .pick-i { padding: 8px 10px; font-size: 13px; font-weight: 500 }
 .pick-i.danger { color: var(--red) }
