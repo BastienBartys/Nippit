@@ -127,7 +127,7 @@ table.tracks { width: 100%; border-collapse: collapse; table-layout: fixed }
 .tracks th[data-sort] { cursor: pointer }
 .tracks th[data-sort]:hover, .tracks th.sorted { color: var(--ink) }
 .tracks td { padding: 0 8px; height: 40px; border-bottom: 1px solid var(--line); white-space: nowrap; overflow: hidden; text-overflow: ellipsis }
-.tracks tr[data-id] { cursor: default }
+.tracks tr[data-id] { cursor: default; scroll-margin: 40px 0 8px }
 .tracks tr[data-id]:hover td { background: var(--hover) }
 .tracks tr.sel td { background: var(--red-soft) }
 .tracks tr.cur td { background: var(--panel) }

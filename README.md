@@ -16,6 +16,17 @@ Nippit is a Claude artifact you install as a desktop app from the Claude desktop
 - **Tags**: edit title, artist, album, year, genre, style and mood, and optionally rename the file to "Artist - Title". "Tag with AI" sends song names and existing tags (never audio) to Claude and shows every change for review before writing; it also renames each file to "Artist - Title" from the new tags (shown in the review, and you can turn it off). To rename files whose tags are already right, select them and press **Rename files**: you see every new name first, and only the file names change. Renaming never overwrites a file, and playlists, tempos and backups follow.
 - **Playlists**: what you see is the order. Sort by any column, or "Order by tempo", then export an `.m3u8` that any player opens.
 
+## Keyboard
+
+In the library and in playlists (not while you're typing in a field):
+
+- **Up / Down**: open the previous or next song, like clicking its row.
+- **Shift + Up / Down**: select songs from where you started; going back shrinks the selection.
+- **Ctrl+A**: select every song on screen.
+- **Escape**: close a dialog, then a confirmation, then clear the selection, then close the song panel, one per press.
+- **Delete / Backspace**: move the selected songs (or the open song) to the trash, after confirming; **Enter** confirms. In a playlist, they remove the songs from the playlist instead, and the files stay.
+- **Space**: play or pause. **Ctrl+F**: search. **T**: tap the tempo of the open song.
+
 ## Folder layout
 
 ```

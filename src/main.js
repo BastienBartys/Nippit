@@ -28,7 +28,8 @@ const S = {
   query: '',
   sort: { key: 'added', dir: -1 },
   selected: new Set(),
-  lastClicked: null,
+  lastClicked: null,   // anchor for Shift-click and Shift + arrows
+  cursor: null,        // moving end of a Shift + arrows range
   visible: [],
   jobs: [],
   analyzing: new Set(),
@@ -576,7 +577,7 @@ async function togglePlay(id, at) {
 
 // ------------------------------------------------------------------ detail panel
 
-function openDetail(id) {
+function openDetail(id, { defer = false } = {}) {
   const t = S.tracks.get(id);
   if (!t) return;
   if (D?.cover) URL.revokeObjectURL(D.cover);
@@ -587,7 +588,8 @@ function openDetail(id) {
   };
   const mine = D;
   render();
-  loadMedia(mine);
+  // Arrowing through the list waits a moment, so passing over a row doesn't start ffmpeg for it.
+  if (defer) setTimeout(() => loadMedia(mine), 250); else loadMedia(mine);
   fs().exists(backupPath(id)).then((x) => { if (D === mine) { D.hasBackup = x; render(); } }).catch(() => {});
 }
 
@@ -1052,8 +1054,8 @@ function renderTracks(pl) {
   const plOptions = `<select id="pl-add" class="mini-sel" data-act="pl-add" aria-label="Add to playlist"><option value="">Add to playlist…</option>${S.playlists.filter((p) => p !== pl).map((p) => `<option value="${esc(p.id)}">${esc(p.name)}</option>`).join('')}<option value="__new">New playlist</option></select>`;
 
   let actions;
-  if (n && S.confirmTrash) {
-    actions = `<span class="sel-n">Move ${plural(n, 'file')} to the trash?</span><button class="btn danger" data-act="trash-yes">Move to trash</button><button class="btn ghost" data-act="trash-no">Cancel</button>`;
+  if (S.confirmTrash && trashTargets().length) {
+    actions = `<span class="sel-n">Move ${plural(trashTargets().length, 'file')} to the trash?</span><button class="btn danger" data-act="trash-yes">Move to trash</button><button class="btn ghost" data-act="trash-no">Cancel</button>`;
   } else if (n) {
     actions = `<span class="sel-n">${n} selected</span>
       ${sample ? '<button class="btn" data-act="ai-sel">Tag with AI</button>' : ''}
@@ -1446,14 +1448,14 @@ function onClick(e) {
   if (!act && el.matches('tr[data-id]')) {
     if (e.shiftKey) return selectRange(id);
     if (e.ctrlKey || e.metaKey) return toggleSelect(id, false, !S.selected.has(id));
-    S.lastClicked = id;
+    S.lastClicked = S.cursor = id;
     if (S.selected.size) { S.selected.clear(); S.confirmTrash = false; return D?.id === id ? render() : openDetail(id); }
     return D?.id === id ? closeDetail() : openDetail(id);
   }
   switch (act) {
     case 'sel': return toggleSelect(id, e.shiftKey, e.target.checked);
     case 'sel-all': S.visible.forEach((x) => (e.target.checked ? S.selected.add(x) : S.selected.delete(x))); return render();
-    case 'sel-clear': S.selected.clear(); return render();
+    case 'sel-clear': S.selected.clear(); S.confirmTrash = false; return render();
     case 'play': return togglePlay(id);
     case 'add-files': return $('#filepick').click();
     case 'rescan': return scan({ manual: true });
@@ -1465,7 +1467,7 @@ function onClick(e) {
     case 'trash-no': S.confirmTrash = false; return render();
     case 'trash-yes': return trashSelected();
     case 'pl-new': { const p = newPlaylist(); S.view = `pl:${p.id}`; render(); $('#pl-name')?.select(); return; }
-    case 'pl-remove': { const p = currentPlaylist(); p.items = p.items.filter((x) => !S.selected.has(x)); S.selected.clear(); persist(); return render(); }
+    case 'pl-remove': return removeFromPlaylist([...S.selected]);
     case 'pl-bpm': { const p = currentPlaylist(); const asc = !p.bpmAsc; p.bpmAsc = asc; p.items = sortTracks(p.items.map((x) => S.tracks.get(x)).filter(Boolean), 'bpm', asc ? 1 : -1).map((x) => x.id); persist(); toast(asc ? 'Slowest to fastest' : 'Fastest to slowest'); return render(); }
     case 'pl-export': return exportPlaylist(currentPlaylist());
     case 'pl-delete': S.confirmDelete = true; return render();
@@ -1549,12 +1551,85 @@ function onSubmit(e) {
 
 function onKey(e) {
   const shown = detailShown();
-  if (e.key === 'Escape') { if (S.modal && S.modal.phase !== 'saving') { S.modal = null; return render(); } if (shown) return closeDetail(); }
   const typing = /^(INPUT|SELECT|TEXTAREA)$/.test(document.activeElement?.tagName || '');
+  const list = !S.modal && (S.view === 'library' || S.view.startsWith('pl:'));
+  if (e.key === 'Escape') {
+    if (S.modal) { if (S.modal.phase !== 'saving') { S.modal = null; render(); } return; }
+    if (typing) return;
+    // One thing per press: the confirmation, then the selection, then the panel.
+    if (trashTargets().length || S.confirmDelete) { S.confirmTrash = S.confirmDelete = false; return render(); }
+    if (list && S.selected.size) { S.selected.clear(); S.lastClicked = S.cursor = null; return render(); }
+    if (shown) return closeDetail();
+    return;
+  }
   if (typing) return;
+  const ctrl = e.metaKey || e.ctrlKey;
   if (e.key === ' ' && (shown || S.playing)) { e.preventDefault(); togglePlay(S.playing || D.id); }
-  if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'f') { e.preventDefault(); $('#search')?.focus(); }
-  if (e.key.toLowerCase() === 't' && shown) tap();
+  if (ctrl && e.key.toLowerCase() === 'f') { e.preventDefault(); $('#search')?.focus(); }
+  if (!ctrl && e.key.toLowerCase() === 't' && shown) tap();
+  if (!list) return;
+  if (e.key === 'ArrowDown' || e.key === 'ArrowUp') { e.preventDefault(); return arrow(e.key === 'ArrowDown' ? 1 : -1, e.shiftKey); }
+  if (ctrl && e.key.toLowerCase() === 'a') {
+    e.preventDefault();
+    S.visible.forEach((x) => S.selected.add(x));
+    S.confirmTrash = false;
+    return render();
+  }
+  if (e.key === 'Delete' || e.key === 'Backspace') {
+    e.preventDefault();
+    if (e.repeat || trashTargets().length) return;
+    const ids = S.selected.size ? [...S.selected] : shown ? [D.id] : [];
+    if (!ids.length) return;
+    if (currentPlaylist()) return removeFromPlaylist(ids);
+    S.confirmTrash = S.selected.size ? true : ids;
+    return render();
+  }
+  // Enter confirms the trash, unless a focused button is about to take it (Cancel, say).
+  if (e.key === 'Enter' && trashTargets().length && !e.repeat && !document.activeElement?.closest('button,a')) {
+    e.preventDefault();
+    return trashSelected();
+  }
+}
+
+// Up/Down move to the next song and open it, like a plain click. With Shift they move the end of a
+// range that starts at the anchor, so heading back towards the anchor shrinks the selection.
+function arrow(step, shift) {
+  const vis = S.visible;
+  if (!vis.length) return;
+  const at = (x) => x != null && vis.includes(x);
+  if (!shift) {
+    const from = [D && detailShown() ? D.id : null, S.lastClicked].find(at);
+    const i = from == null ? (step > 0 ? 0 : vis.length - 1) : vis.indexOf(from) + step;
+    if (i < 0 || i >= vis.length) return;
+    const id = vis[i];
+    S.lastClicked = S.cursor = id;
+    S.selected.clear(); S.confirmTrash = false;
+    if (D?.id === id) render(); else openDetail(id, { defer: true });
+    return reveal(id);
+  }
+  let anchor = S.selected.size && at(S.lastClicked) ? S.lastClicked : [D && detailShown() ? D.id : null, S.lastClicked].find(at);
+  if (anchor == null) {
+    anchor = vis[step > 0 ? 0 : vis.length - 1];
+    S.lastClicked = S.cursor = anchor;
+    S.selected.add(anchor); S.confirmTrash = false;
+    render();
+    return reveal(anchor);
+  }
+  const cur = S.selected.size && at(S.cursor) ? S.cursor : anchor;
+  const i = vis.indexOf(cur) + step;
+  if (i < 0 || i >= vis.length) return;
+  const span = (x) => { const a = vis.indexOf(anchor), b = vis.indexOf(x); return vis.slice(Math.min(a, b), Math.max(a, b) + 1); };
+  if (S.selected.size) span(cur).forEach((x) => S.selected.delete(x));
+  span(vis[i]).forEach((x) => S.selected.add(x));
+  S.lastClicked = anchor; S.cursor = vis[i]; S.confirmTrash = false;
+  render();
+  reveal(vis[i]);
+}
+
+// Scroll a row into view only if it's off screen (scroll-margin keeps it clear of the sticky header).
+function reveal(id) {
+  const row = [...document.querySelectorAll('tr[data-id]')].find((r) => r.dataset.id === id);
+  row?.scrollIntoView({ block: 'nearest' });
 }
 
 function sortBy(key) {
@@ -1573,7 +1648,7 @@ function toggleSelect(id, shift, on) {
     const a = S.visible.indexOf(S.lastClicked), b = S.visible.indexOf(id);
     if (a >= 0 && b >= 0) for (const x of S.visible.slice(Math.min(a, b), Math.max(a, b) + 1)) on ? S.selected.add(x) : S.selected.delete(x);
   } else on ? S.selected.add(id) : S.selected.delete(id);
-  S.lastClicked = id;
+  S.lastClicked = S.cursor = id;
   S.confirmTrash = false;
   render();
 }
@@ -1586,12 +1661,40 @@ function selectRange(id) {
   const a = anchor == null ? -1 : S.visible.indexOf(anchor), b = S.visible.indexOf(id);
   if (a < 0) { S.selected.add(id); S.lastClicked = id; }
   else for (const x of S.visible.slice(Math.min(a, b), Math.max(a, b) + 1)) S.selected.add(x);
+  S.cursor = id;
   S.confirmTrash = false;
   render();
 }
 
+// What the trash confirmation is about: the selection, or (from Delete with nothing selected) the open song.
+const trashTargets = () => (Array.isArray(S.confirmTrash) ? S.confirmTrash : S.confirmTrash ? [...S.selected] : []);
+
+// After songs leave the list, the next song on screen (else the previous one) becomes the anchor.
+function anchorAfter(ids) {
+  const gone = new Set(ids);
+  const idx = S.visible.map((x, i) => (gone.has(x) ? i : -1)).filter((i) => i >= 0);
+  if (!idx.length) return;
+  const next = S.visible.slice(Math.max(...idx) + 1).find((x) => !gone.has(x))
+    ?? S.visible.slice(0, Math.min(...idx)).reverse().find((x) => !gone.has(x));
+  S.lastClicked = S.cursor = next ?? null;
+}
+
+function removeFromPlaylist(ids) {
+  const p = currentPlaylist();
+  if (!p || !ids.length) return;
+  const wasOpen = D && ids.includes(D.id);
+  anchorAfter(ids);
+  p.items = p.items.filter((x) => !ids.includes(x));
+  S.selected.clear();
+  persist();
+  if (wasOpen && S.lastClicked) openDetail(S.lastClicked); else render();
+}
+
 async function trashSelected() {
-  const ids = [...S.selected];
+  const ids = trashTargets();
+  if (!ids.length) return;
+  const wasOpen = D && ids.includes(D.id);
+  anchorAfter(ids);
   let n = 0;
   for (const id of ids) {
     try { unloadAudio(id); await engine.trash(abs(id)); forgetTrack(id); n++; }
@@ -1600,7 +1703,8 @@ async function trashSelected() {
   S.confirmTrash = false;
   persist();
   toast(`Moved ${plural(n, 'file')} to the trash`);
-  render();
+  // If the open song went, the panel moves on to the next one, so the arrows carry on from there.
+  if (wasOpen && S.tracks.has(S.lastClicked)) openDetail(S.lastClicked); else render();
 }
 
 async function pickFolder(start, then) {
