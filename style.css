@@ -14,6 +14,7 @@
   --mute: light-dark(#6c6b66, #8d8c87);
   --red: light-dark(#d4311d, #ff4d36);
   --red-soft: light-dark(#fdeeea, #2b1511);
+  --red-hover: light-dark(#f8dedb, #471c17);
   --hover: light-dark(#fafaf8, #171717);
   --shadow: 0 18px 50px light-dark(rgb(0 0 0 / .14), rgb(0 0 0 / .55));
   --serif: "Instrument Serif", Georgia, serif;
@@ -130,6 +131,8 @@ table.tracks { width: 100%; border-collapse: collapse; table-layout: fixed }
 .tracks tr[data-id]:hover td { background: var(--hover) }
 .tracks tr.sel td { background: var(--red-soft) }
 .tracks tr.cur td { background: var(--panel) }
+.tracks tr.sel.cur td { background: var(--red-soft) }
+.tracks tr.sel:hover td { background: var(--red-hover) }
 .tracks tr.cur td:first-child { box-shadow: inset 3px 0 0 var(--red) }
 .c-sel { width: 36px } .c-sel input { display: block } .c-play { width: 38px } .c-n { width: 40px; color: var(--mute) }
 .c-year { width: 62px } .c-genre { width: 118px } .c-mood { width: 110px }
