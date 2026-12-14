@@ -1398,6 +1398,10 @@ function bindUI() {
   $('#filepick').addEventListener('change', (e) => { importFiles(e.target.files); e.target.value = ''; });
 
   document.addEventListener('click', onClick);
+  // Shift- and Ctrl-clicks on rows select songs; stop them from highlighting text across rows.
+  document.addEventListener('mousedown', (e) => {
+    if ((e.shiftKey || e.ctrlKey || e.metaKey) && e.target.closest('tr[data-id]') && !e.target.closest('input,button,select,a')) e.preventDefault();
+  });
   document.addEventListener('change', onChange);
   document.addEventListener('input', onInput);
   document.addEventListener('submit', onSubmit);
@@ -1436,8 +1440,14 @@ function onClick(e) {
   const t = D && S.tracks.get(D.id);
   const job = S.jobs.find((j) => j.id === el.dataset.job);
 
-  // A row toggles its song's panel: clicking the open song's row closes it, like the ×.
-  if (!act && el.matches('tr[data-id]')) return D?.id === id ? closeDetail() : openDetail(id);
+  // Shift-click selects a range from the anchor, Ctrl-click adds or removes one song; neither touches the panel.
+  // A plain click toggles its song's panel: clicking the open song's row closes it, like the ×.
+  if (!act && el.matches('tr[data-id]')) {
+    if (e.shiftKey) return selectRange(id);
+    if (e.ctrlKey || e.metaKey) return toggleSelect(id, false, !S.selected.has(id));
+    S.lastClicked = id;
+    return D?.id === id ? closeDetail() : openDetail(id);
+  }
   switch (act) {
     case 'sel': return toggleSelect(id, e.shiftKey, e.target.checked);
     case 'sel-all': S.visible.forEach((x) => (e.target.checked ? S.selected.add(x) : S.selected.delete(x))); return render();
@@ -1562,6 +1572,18 @@ function toggleSelect(id, shift, on) {
     if (a >= 0 && b >= 0) for (const x of S.visible.slice(Math.min(a, b), Math.max(a, b) + 1)) on ? S.selected.add(x) : S.selected.delete(x);
   } else on ? S.selected.add(id) : S.selected.delete(id);
   S.lastClicked = id;
+  S.confirmTrash = false;
+  render();
+}
+
+// Shift-click on a row: add every visible song from the anchor to this one. The anchor is the last
+// row clicked (checkbox, row or Ctrl-click), else the open song; with neither, just this row.
+// The anchor stays put, so another Shift-click from it adds a new range, as in Explorer.
+function selectRange(id) {
+  const anchor = [S.lastClicked, D?.id].find((x) => x != null && S.visible.includes(x));
+  const a = anchor == null ? -1 : S.visible.indexOf(anchor), b = S.visible.indexOf(id);
+  if (a < 0) { S.selected.add(id); S.lastClicked = id; }
+  else for (const x of S.visible.slice(Math.min(a, b), Math.max(a, b) + 1)) S.selected.add(x);
   S.confirmTrash = false;
   render();
 }
