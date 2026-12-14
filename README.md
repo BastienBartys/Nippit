@@ -24,7 +24,7 @@ In the library and in playlists (not while you're typing in a field). Buttons sh
 - **Shift + Up / Down**: select songs from where you started; going back shrinks the selection.
 - **Enter**: add the current song to the selection, or take it out.
 - **Ctrl+A**: select every song on screen.
-- **Left / Right**: with songs selected, move along the buttons above the list; **Enter** presses the highlighted one. **More** holds the rarer actions (measure tempo again, rename files from their tags); Up/Down move inside it.
+- **Left / Right**: with songs selected, move along the buttons above the list; **Enter** presses the highlighted one. **More** holds the rarer actions (measure tempo again, rename files from their tags) and opens as soon as you reach it; Up/Down move inside it.
 - **Hold F**: tag with AI. An outline fills around the button; let go early to cancel. It tags the selection, else the open song, else the untagged songs. The very first time, click Tag with AI instead, so Claude can ask for permission.
 - **P**: add the selection (or the open song) to a playlist.
 - **R**: refresh the library.

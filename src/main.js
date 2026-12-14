@@ -1612,6 +1612,8 @@ function onKey(e) {
     if (e.key === 'ArrowDown' || e.key === 'ArrowUp') { e.preventDefault(); items[Math.max(0, Math.min(items.length - 1, i < 0 ? 0 : i + (e.key === 'ArrowDown' ? 1 : -1)))]?.focus(); return; }
     if (e.key === 'Escape' || e.key === 'ArrowLeft' || e.key === 'ArrowRight') {
       e.preventDefault(); S.more = false; render(); $('#act-more')?.focus();
+      // Left/Right leave the menu for the neighbouring button; Escape stays on More.
+      if (e.key !== 'Escape') barStep(e.key === 'ArrowRight' ? 1 : -1, $('#act-more'), e);
       return;
     }
   }
@@ -1670,9 +1672,11 @@ function barStep(step, current, e) {
   const btns = [...document.querySelectorAll('.actions [id^="act-"]:not(:disabled)')];
   if (!btns.length || (!S.selected.size && !trashTargets().length)) return;
   e.preventDefault();
-  if (!current) return step > 0 ? btns[0].focus() : undefined;
-  const i = btns.indexOf(current) + step;
-  if (i >= 0 && i < btns.length) btns[i].focus();
+  const i = current ? btns.indexOf(current) + step : step > 0 ? 0 : -1;
+  if (i < 0 || i >= btns.length) return;
+  btns[i].focus();
+  // Arriving on More opens its menu straight away, with the first item highlighted.
+  if (btns[i].id === 'act-more') { S.more = true; render(); $('.menu button')?.focus(); }
 }
 
 // ---- hold F to tag with AI: an outline fills around the button; letting go early empties it.
