@@ -28,6 +28,7 @@ const S = {
   query: '',
   sort: { key: 'added', dir: -1 },
   selected: new Set(),
+  more: false,         // the selection bar's More menu is open
   selByView: {},       // each list view's selection and anchor, kept while you're elsewhere
   lastClicked: null,   // anchor for Shift-click and Shift + arrows
   cursor: null,        // moving end of a Shift + arrows range
@@ -1058,17 +1059,22 @@ function renderTracks(pl) {
   const n = S.selected.size;
   const untagged = all.filter((t) => !t.genre || !t.artist).map((t) => t.id);
 
+  if (!n) S.more = false;
   let actions;
   if (S.confirmTrash && trashTargets().length) {
     actions = `<span class="sel-n">Move ${plural(trashTargets().length, 'file')} to the trash?</span><button id="act-trash-yes" class="btn danger" data-act="trash-yes">Move to trash</button><button id="act-trash-no" class="btn ghost" data-act="trash-no">Cancel</button>`;
   } else if (n) {
     actions = `<span class="sel-n">${n} selected</span>
       ${sample ? `<button id="act-ai" class="btn" data-act="ai-sel" title="Hold F">Tag with AI${kbd('F')}</button>` : ''}
-      <button id="act-bpm" class="btn" data-act="bpm-sel">Measure tempo again</button>
-      <button id="act-rename" class="btn" data-act="rename-sel">Rename files</button>
       <button id="act-pl" class="btn" data-act="pl-pick">Add to playlist${kbd('P')}</button>
-      ${pl ? '<button id="act-plrm" class="btn" data-act="pl-remove">Remove from playlist</button>' : ''}
-      <button id="act-trash" class="btn danger" data-act="trash-ask">Move to trash${kbd('Del')}</button>
+      ${pl ? `<button id="act-plrm" class="btn" data-act="pl-remove" title="Remove from this playlist. The files stay.">Remove${kbd('Del')}</button>`
+        : `<button id="act-trash" class="btn danger" data-act="trash-ask">Move to trash${kbd('Del')}</button>`}
+      <span class="more"><button id="act-more" class="btn" data-act="more" aria-haspopup="menu" aria-expanded="${S.more}">More<svg viewBox="0 0 10 10" width="10" height="10" aria-hidden="true"><path d="M2 3.5 5 6.5 8 3.5" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/></svg></button>
+        ${S.more ? `<div class="menu" role="menu">
+          <button id="more-bpm" class="pick-i" role="menuitem" data-act="bpm-sel">Measure tempo again</button>
+          <button id="more-rename" class="pick-i" role="menuitem" data-act="rename-sel">Rename files to “Artist - Title”</button>
+          ${pl ? '<button id="more-trash" class="pick-i danger" role="menuitem" data-act="trash-ask">Move to trash</button>' : ''}
+        </div>` : ''}</span>
       <button id="act-clear" class="btn ghost" data-act="sel-clear">Clear</button>`;
   } else if (pl) {
     actions = S.confirmDelete
@@ -1470,6 +1476,7 @@ function bindUI() {
 
 function onClick(e) {
   const el = e.target.closest('[data-act],[data-view],[data-sort],tr[data-id]');
+  if (S.more && !e.target.closest('#act-more')) { S.more = false; if (!el) return render(); }
   if (!el) return;
   if (el.dataset.view) { switchView(el.dataset.view); S.query = ''; return render(); }
   if (el.dataset.sort) return sortBy(el.dataset.sort);
@@ -1506,6 +1513,7 @@ function onClick(e) {
     case 'pl-new': { const p = newPlaylist(); switchView(`pl:${p.id}`); render(); $('#pl-name')?.select(); return; }
     case 'pl-remove': return removeFromPlaylist([...S.selected]);
     case 'pl-pick': return pickPlaylist();
+    case 'more': S.more = !S.more; render(); return S.more ? $('.menu button')?.focus() : undefined;
     case 'pick': return choose(+el.dataset.i);
     case 'pl-bpm': { const p = currentPlaylist(); const asc = !p.bpmAsc; p.bpmAsc = asc; p.items = sortTracks(p.items.map((x) => S.tracks.get(x)).filter(Boolean), 'bpm', asc ? 1 : -1).map((x) => x.id); persist(); toast(asc ? 'Slowest to fastest' : 'Fastest to slowest'); return render(); }
     case 'pl-export': return exportPlaylist(currentPlaylist());
@@ -1584,11 +1592,28 @@ function onKey(e) {
   const shown = detailShown();
   const typing = /^(INPUT|SELECT|TEXTAREA)$/.test(document.activeElement?.tagName || '');
   const list = !S.modal && (S.view === 'library' || S.view.startsWith('pl:'));
-  const barEl = document.activeElement?.closest?.('.actions [id^="act-"]');
+  const barEl = document.activeElement?.closest?.('.actions [id^="act-"], .menu button');
   if (S.modal?.kind === 'pick' && !e.ctrlKey && !e.metaKey) {
     const m = S.modal;
     if (e.key === 'ArrowDown' || e.key === 'ArrowUp') { e.preventDefault(); m.i = Math.max(0, Math.min(m.items.length - 1, m.i + (e.key === 'ArrowDown' ? 1 : -1))); return render(); }
     if (e.key === 'Enter' && !document.activeElement?.closest('#modal button:not(.pick-i)')) { e.preventDefault(); if (!e.repeat) choose(m.i); return; }
+  }
+  // The playlist name saves as you type; Enter or Escape hands the keyboard back to the list.
+  if (document.activeElement?.id === 'pl-name' && (e.key === 'Enter' || e.key === 'Escape')) {
+    e.preventDefault();
+    const p = currentPlaylist(), el = document.activeElement;
+    if (p && !el.value.trim()) { p.name = 'New playlist'; persist(); }
+    el.blur();
+    return render();
+  }
+  if (S.more && !typing) {
+    const items = [...document.querySelectorAll('.menu button')];
+    const i = items.indexOf(document.activeElement);
+    if (e.key === 'ArrowDown' || e.key === 'ArrowUp') { e.preventDefault(); items[Math.max(0, Math.min(items.length - 1, i < 0 ? 0 : i + (e.key === 'ArrowDown' ? 1 : -1)))]?.focus(); return; }
+    if (e.key === 'Escape' || e.key === 'ArrowLeft' || e.key === 'ArrowRight') {
+      e.preventDefault(); S.more = false; render(); $('#act-more')?.focus();
+      return;
+    }
   }
   if (e.key === 'Escape') {
     if (S.modal) { if (S.modal.phase !== 'saving') { S.modal = null; render(); } return; }

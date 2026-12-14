@@ -13,8 +13,8 @@ Nippit is a Claude artifact you install as a desktop app from the Claude desktop
 - **Tempo**: BPM is measured from the audio for every song. You can halve, double, tap it in, or measure again. Half and double time can sort together (70 next to 140), marked ½×.
 - **Song panel**: click a song to open its panel on the right, and click it again to close it. Drag its left edge to make it wider or narrower (double-click the edge to reset); Nippit remembers the width. It steps aside in Settings and comes back as you left it.
 - **Trim**: a waveform with draggable start and end. "Find the music" skips silence and noise at both ends. Cuts without fades copy the audio untouched; fades re-encode at high quality. The original is kept until you remove it.
-- **Tags**: edit title, artist, album, year, genre, style and mood, and optionally rename the file to "Artist - Title". "Tag with AI" sends song names and existing tags (never audio) to Claude and shows every change for review before writing; it also renames each file to "Artist - Title" from the new tags (shown in the review, and you can turn it off). To rename files whose tags are already right, select them and press **Rename files**: you see every new name first, and only the file names change. Renaming never overwrites a file, and playlists, tempos and backups follow.
-- **Playlists**: what you see is the order. Sort by any column, or "Order by tempo", then export an `.m3u8` that any player opens.
+- **Tags**: edit title, artist, album, year, genre, style and mood, and optionally rename the file to "Artist - Title". "Tag with AI" sends song names and existing tags (never audio) to Claude and shows every change for review before writing; it also renames each file to "Artist - Title" from the new tags (shown in the review, and you can turn it off). To rename files whose tags are already right, select them and choose **More → Rename files**: you see every new name first, and only the file names change. Renaming never overwrites a file, and playlists, tempos and backups follow.
+- **Playlists**: what you see is the order. Name a new playlist and press Enter to get back to the list. Sort by any column, or "Order by tempo", then export an `.m3u8` that any player opens.
 
 ## Keyboard
 
@@ -24,7 +24,7 @@ In the library and in playlists (not while you're typing in a field). Buttons sh
 - **Shift + Up / Down**: select songs from where you started; going back shrinks the selection.
 - **Enter**: add the current song to the selection, or take it out.
 - **Ctrl+A**: select every song on screen.
-- **Left / Right**: with songs selected, move along the buttons above the list; **Enter** presses the highlighted one.
+- **Left / Right**: with songs selected, move along the buttons above the list; **Enter** presses the highlighted one. **More** holds the rarer actions (measure tempo again, rename files from their tags); Up/Down move inside it.
 - **Hold F**: tag with AI. An outline fills around the button; let go early to cancel. It tags the selection, else the open song, else the untagged songs. The very first time, click Tag with AI instead, so Claude can ask for permission.
 - **P**: add the selection (or the open song) to a playlist.
 - **R**: refresh the library.

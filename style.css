@@ -238,6 +238,10 @@ pre.log { margin: 10px 0 0; max-height: 220px; overflow: auto; background: var(-
 .pick-i { display: flex; justify-content: space-between; gap: 12px; width: 100%; padding: 10px 12px; border: 0; border-radius: 8px; background: none; color: inherit; font: inherit; text-align: left; cursor: pointer }
 .pick-i:hover { background: var(--hover) }
 .pick-i.on { background: var(--red-soft) }
+.more { position: relative }
+.menu { position: absolute; right: 0; top: calc(100% + 6px); z-index: 5; min-width: 230px; display: flex; flex-direction: column; gap: 2px; padding: 4px; background: var(--bg); border: 1px solid var(--line-2); border-radius: 10px; box-shadow: var(--shadow) }
+.menu .pick-i { padding: 8px 10px; font-size: 13px; font-weight: 500 }
+.pick-i.danger { color: var(--red) }
 .rv { display: grid; grid-template-columns: 22px minmax(0, 1fr); gap: 12px; padding: 12px 0; border-bottom: 1px solid var(--line); cursor: pointer }
 .rv-name { font-weight: 500; display: flex; gap: 8px; align-items: baseline; justify-content: space-between }
 .rv-name span:first-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap }
