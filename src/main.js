@@ -388,6 +388,26 @@ function enqueue(url, opts = {}) {
   return job;
 }
 
+// Every YouTube link in a pasted or dropped text, in order and without repeats. Links can be
+// separated by spaces, line breaks, commas or semicolons.
+function ytLinks(text) {
+  const parts = String(text || '').replace(/(?=https?:\/\/)/gi, ' ').split(/[\s,;]+/).filter(Boolean);
+  const links = [...new Set(parts.filter(isYouTube))];
+  return { links, other: parts.length - parts.filter(isYouTube).length };
+}
+
+// Queues each link as its own download. Returns how many were queued.
+function enqueueAll(text, opts = {}) {
+  const { links, other } = ytLinks(text);
+  if (!links.length) { toast('That doesn’t look like a YouTube link.'); return 0; }
+  for (const url of links) enqueue(url, opts);
+  const what = links.length === 1 ? 'Downloading' : `Downloading ${links.length} links`;
+  const skip = other ? ` ${plural(other, 'piece')} of what you pasted ${other === 1 ? 'wasn’t a YouTube link' : 'weren’t YouTube links'}, so Nippit skipped ${other === 1 ? 'it' : 'them'}.` : '';
+  toast(engine.ready() ? `${what}. Follow ${links.length === 1 ? 'it' : 'them'} in Downloads.${skip}`
+    : `Queued ${plural(links.length, 'link')}. ${links.length === 1 ? 'It starts' : 'They start'} once yt-dlp and ffmpeg are installed (see Settings).${skip}`);
+  return links.length;
+}
+
 let jobRunning = false;
 async function runJobs() {
   if (jobRunning || !engine.ready()) return;
@@ -532,8 +552,9 @@ async function disableQuickAdd() {
 }
 
 async function quickAdd() {
-  const text = (await engine.readClipboard().catch(() => '')).split(/\s/)[0];
-  if (isYouTube(text)) { enqueue(text); notify('Added to Nippit. Downloading now.'); }
+  const { links } = ytLinks(await engine.readClipboard().catch(() => ''));
+  for (const url of links) enqueue(url);
+  if (links.length) notify(links.length === 1 ? 'Added to Nippit. Downloading now.' : `Added ${links.length} links to Nippit. Downloading now.`);
   else notify(`Copy a YouTube link first, then press ${keyLabel()}.`);
 }
 
@@ -1430,11 +1451,15 @@ function renderRenameReview(box, m) {
 function bindUI() {
   $('#grab').addEventListener('submit', (e) => {
     e.preventDefault();
-    const url = $('#url').value;
-    if (enqueue(url, { format: $('#fmt').value, whole: $('#whole').checked })) {
-      $('#url').value = '';
-      toast(engine.ready() ? 'Downloading. Follow it in Downloads.' : 'Queued. It starts once yt-dlp and ffmpeg are installed (see Settings).');
-    }
+    if (enqueueAll($('#url').value, { format: $('#fmt').value, whole: $('#whole').checked })) $('#url').value = '';
+  });
+  // A one-line box drops line breaks, which would glue a pasted list of links together: keep them apart.
+  $('#url').addEventListener('paste', (e) => {
+    const text = e.clipboardData?.getData('text/plain') || '';
+    if (!/[\r\n]/.test(text.trim())) return;
+    e.preventDefault();
+    const u = e.target;
+    u.setRangeText(text.trim().replace(/\s*[\r\n]+\s*/g, ' '), u.selectionStart, u.selectionEnd, 'end');
   });
   $('#fmt').addEventListener('change', (e) => { S.config.format = e.target.value; saveConfig(); });
   $('#whole').addEventListener('change', (e) => { S.config.wholePlaylist = e.target.checked; saveConfig(); });
@@ -1465,8 +1490,8 @@ function bindUI() {
     e.preventDefault();
     depth = 0; veil.hidden = true;
     if (e.dataTransfer.files.length) return importFiles(e.dataTransfer.files);
-    const text = (e.dataTransfer.getData('text/uri-list') || e.dataTransfer.getData('text/plain') || '').split(/\s/)[0];
-    if (isYouTube(text)) { enqueue(text); toast('Downloading. Follow it in Downloads.'); }
+    const text = e.dataTransfer.getData('text/uri-list') || e.dataTransfer.getData('text/plain') || '';
+    if (ytLinks(text).links.length) enqueueAll(text);
   });
   window.addEventListener('resize', () => drawWave());
   bindDetailEdge();
