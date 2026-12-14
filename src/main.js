@@ -28,6 +28,7 @@ const S = {
   query: '',
   sort: { key: 'added', dir: -1 },
   selected: new Set(),
+  selByView: {},       // each list view's selection and anchor, kept while you're elsewhere
   lastClicked: null,   // anchor for Shift-click and Shift + arrows
   cursor: null,        // moving end of a Shift + arrows range
   visible: [],
@@ -1434,7 +1435,7 @@ function bindUI() {
 function onClick(e) {
   const el = e.target.closest('[data-act],[data-view],[data-sort],tr[data-id]');
   if (!el) return;
-  if (el.dataset.view) { S.view = el.dataset.view; S.selected.clear(); S.confirmTrash = S.confirmDelete = false; S.query = ''; return render(); }
+  if (el.dataset.view) { switchView(el.dataset.view); S.query = ''; return render(); }
   if (el.dataset.sort) return sortBy(el.dataset.sort);
   const act = el.dataset.act;
   const row = el.closest('tr[data-id]');
@@ -1466,13 +1467,13 @@ function onClick(e) {
     case 'trash-ask': S.confirmTrash = true; return render();
     case 'trash-no': S.confirmTrash = false; return render();
     case 'trash-yes': return trashSelected();
-    case 'pl-new': { const p = newPlaylist(); S.view = `pl:${p.id}`; render(); $('#pl-name')?.select(); return; }
+    case 'pl-new': { const p = newPlaylist(); switchView(`pl:${p.id}`); render(); $('#pl-name')?.select(); return; }
     case 'pl-remove': return removeFromPlaylist([...S.selected]);
     case 'pl-bpm': { const p = currentPlaylist(); const asc = !p.bpmAsc; p.bpmAsc = asc; p.items = sortTracks(p.items.map((x) => S.tracks.get(x)).filter(Boolean), 'bpm', asc ? 1 : -1).map((x) => x.id); persist(); toast(asc ? 'Slowest to fastest' : 'Fastest to slowest'); return render(); }
     case 'pl-export': return exportPlaylist(currentPlaylist());
     case 'pl-delete': S.confirmDelete = true; return render();
     case 'pl-delete-no': S.confirmDelete = false; return render();
-    case 'pl-delete-yes': S.playlists = S.playlists.filter((p) => p !== currentPlaylist()); S.view = 'library'; S.confirmDelete = false; persist(); return render();
+    case 'pl-delete-yes': S.playlists = S.playlists.filter((p) => p !== currentPlaylist()); switchView('library'); persist(); return render();
     case 'job-cancel': job?.cancel?.(); return;
     case 'job-retry': if (job) enqueue(job.url, { format: job.format, whole: job.whole }); return;
     case 'job-log': if (job) job.showLog = !job.showLog; return render();
@@ -1516,7 +1517,7 @@ function onChange(e) {
   const el = e.target;
   if (el.id === 'pl-add' && el.value) {
     const ids = [...S.selected];
-    if (el.value === '__new') { const p = newPlaylist(ids); S.view = `pl:${p.id}`; S.selected.clear(); render(); $('#pl-name')?.select(); return; }
+    if (el.value === '__new') { const p = newPlaylist(ids); S.selected.clear(); switchView(`pl:${p.id}`); render(); $('#pl-name')?.select(); return; }
     const p = S.playlists.find((x) => x.id === el.value);
     if (p) addToPlaylist(p, ids);
     S.selected.clear();
@@ -1641,6 +1642,22 @@ function sortBy(key) {
     persist();
   } else S.sort = { key, dir: S.sort.key === key ? -S.sort.dir : key === 'added' ? -1 : 1 };
   render();
+}
+
+// Switching views keeps each list's selection: the library and every playlist get theirs back when
+// you return, minus songs that have left the library or that playlist since. Pending confirmations end.
+function switchView(view) {
+  if (view === S.view) return;
+  if (S.selected.size) S.selByView[S.view] = { sel: [...S.selected], anchor: S.lastClicked, cursor: S.cursor };
+  else delete S.selByView[S.view];
+  const saved = S.selByView[view];
+  S.view = view;
+  const pl = currentPlaylist();
+  const keep = (id) => S.tracks.has(id) && (!pl || pl.items.includes(id));
+  S.selected = new Set((saved?.sel || []).filter(keep));
+  S.lastClicked = keep(saved?.anchor) ? saved.anchor : null;
+  S.cursor = keep(saved?.cursor) ? saved.cursor : null;
+  S.confirmTrash = S.confirmDelete = false;
 }
 
 function toggleSelect(id, shift, on) {
