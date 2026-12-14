@@ -103,5 +103,5 @@ Pushing to GitHub does **not** update the app. The app is the published artifact
 
 ## Known gaps (not yet issues)
 
-- Downloaded files arrive named after the channel ("SMTOWN - …", "HYBE LABELS - …") with noise like "M⧸V" or "｜ League of Legends". Files are renamed to "Artist - Title" when you tag with AI (#8), save in the panel with "Rename file", or use **Rename files** on a selection (#9), all through `targetId()` and `renameFile()`; downloads themselves still keep yt-dlp's name.
+- Downloaded files arrive named after the channel ("SMTOWN - …", "HYBE LABELS - …") with noise like "M⧸V" or "｜ League of Legends". Files are renamed to "Artist - Title" when you tag with AI (#8), save in the panel with "Rename file", or use **More → Rename files** on a selection (#9), all through `targetId()` and `renameFile()`; downloads themselves still keep yt-dlp's name.
 - Nippit depends on the Claude desktop app being installed and signed in. A standalone build (Electron or Tauri) would mostly mean swapping what `engine.js` talks to.
