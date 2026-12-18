@@ -1102,6 +1102,7 @@ function renderTracks(pl) {
   let list = pl ? pl.items.map((id) => S.tracks.get(id)).filter(Boolean) : sortTracks(all, S.sort.key, S.sort.dir);
   list = filterTracks(list);
   S.visible = list.map((t) => t.id);
+  const cur = currentRow();
   const n = S.selected.size;
   const untagged = all.filter((t) => !t.genre || !t.artist).map((t) => t.id);
 
@@ -1144,7 +1145,7 @@ function renderTracks(pl) {
     body = '<div class="empty"><h2>An empty playlist</h2><p>Go to your library, select songs, and choose “Add to playlist”.</p><button class="btn" data-view="library">Open library</button></div>';
   } else if (!list.length) {
     body = `<div class="empty"><h2>No matches</h2><p>Nothing matches “${esc(S.query)}”. Try a name, a genre, or a tempo range like 120-130.</p></div>`;
-  } else body = `<table class="tracks">${trackHead(list, pl)}<tbody>${list.map((t, i) => trackRow(t, i, pl)).join('')}</tbody></table>`;
+  } else body = `<table class="tracks">${trackHead(list, pl)}<tbody>${list.map((t, i) => trackRow(t, i, pl, cur)).join('')}</tbody></table>`;
 
   return `
     <div class="bar">
@@ -1169,7 +1170,7 @@ function trackHead(list, pl) {
   </tr></thead>`;
 }
 
-function trackRow(t, i, pl) {
+function trackRow(t, i, pl, cur) {
   const a = $('#audio');
   const playing = S.playing === t.id && !a.paused;
   let bpm;
@@ -1179,7 +1180,7 @@ function trackRow(t, i, pl) {
     const folded = S.config.fold && foldTempo(t.bpm) !== t.bpm;
     bpm = `${folded ? `<span class="flag" title="Measured ${Math.round(t.bpm)}. Sorted as ${Math.round(foldTempo(t.bpm))} because half and double time are treated alike.">½×</span>` : ''}${Math.round(t.bpm)}`;
   }
-  return `<tr data-id="${esc(t.id)}" class="${S.selected.has(t.id) ? 'sel' : ''} ${D?.id === t.id ? 'cur' : ''}">
+  return `<tr data-id="${esc(t.id)}" class="${S.selected.has(t.id) ? 'sel' : ''} ${cur === t.id ? 'cur' : ''}">
     <td class="c-sel"><input type="checkbox" data-act="sel" ${S.selected.has(t.id) ? 'checked' : ''} aria-label="Select ${esc(t.title)}"></td>
     <td class="c-play"><button class="play ${playing ? 'on' : ''}" data-act="play" aria-label="${playing ? 'Pause' : 'Play'}">${playing ? ICON.pause : ICON.play}</button></td>
     ${pl ? `<td class="c-n">${i + 1}</td>` : ''}
@@ -1657,6 +1658,28 @@ function onKey(e) {
     el.blur();
     return render();
   }
+  // In the search box, Enter (or Down) keeps the results and hands the keyboard to the list, on the
+  // current row or else the first result; Escape clears the search and leaves the box in one press.
+  if (document.activeElement?.id === 'search') {
+    const el = document.activeElement;
+    if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'f') { e.preventDefault(); return el.select(); }
+    if (e.key === 'Escape') {
+      e.preventDefault();
+      S.query = el.value = '';
+      el.blur();
+      return render();
+    }
+    if ((e.key === 'Enter' || e.key === 'ArrowDown') && !e.ctrlKey && !e.metaKey && !e.altKey && !e.shiftKey) {
+      e.preventDefault();
+      S.query = el.value;
+      el.blur();
+      render();
+      if (currentRow() == null && S.visible.length) { S.lastClicked = S.cursor = S.visible[0]; render(); }
+      const id = currentRow();
+      if (id != null) reveal(id);
+      return;
+    }
+  }
   if (S.more && !typing) {
     const items = [...document.querySelectorAll('.menu button')];
     const i = items.indexOf(document.activeElement);
@@ -1682,7 +1705,7 @@ function onKey(e) {
   if (typing) return;
   const ctrl = e.metaKey || e.ctrlKey;
   if (e.key === ' ' && (shown || S.playing) && !barEl) { e.preventDefault(); togglePlay(S.playing || D.id); }
-  if (ctrl && e.key.toLowerCase() === 'f') { e.preventDefault(); $('#search')?.focus(); }
+  if (ctrl && e.key.toLowerCase() === 'f') { e.preventDefault(); $('#search')?.focus(); $('#search')?.select(); }
   if (!ctrl && e.key.toLowerCase() === 't' && shown) tap();
   if (!list) return;
   if (e.key === 'ArrowDown' || e.key === 'ArrowUp') { e.preventDefault(); barEl?.blur(); return arrow(e.key === 'ArrowDown' ? 1 : -1, e.shiftKey); }
@@ -1709,7 +1732,7 @@ function onKey(e) {
     if (barEl) return barEl.click();                 // the highlighted button
     if (trashTargets().length) return trashSelected();
     // Otherwise Enter adds or removes the current song, like Ctrl-click.
-    const id = [S.cursor, shown ? D.id : null].find((x) => x != null && S.visible.includes(x));
+    const id = currentRow();
     if (id != null) toggleSelect(id, false, !S.selected.has(id));
     return;
   }
@@ -1777,7 +1800,7 @@ function arrow(step, shift) {
   if (!vis.length) return;
   const at = (x) => x != null && vis.includes(x);
   if (!shift) {
-    const from = [D && detailShown() ? D.id : null, S.lastClicked].find(at);
+    const from = currentRow() ?? [S.lastClicked].find(at);
     const i = from == null ? (step > 0 ? 0 : vis.length - 1) : vis.indexOf(from) + step;
     if (i < 0 || i >= vis.length) return;
     const id = vis[i];
@@ -1803,6 +1826,14 @@ function arrow(step, shift) {
   S.lastClicked = anchor; S.cursor = vis[i]; S.confirmTrash = false;
   render();
   reveal(vis[i]);
+}
+
+// The current row, highlighted: the keyboard's place in the list (S.cursor), else the open song.
+// Clicks and arrows put both on the same song; Ctrl-click and Enter after a search move only S.cursor.
+// Up/Down and Enter start from it, and it stays after the panel closes, like Explorer's focus.
+function currentRow() {
+  const on = (x) => x != null && S.visible.includes(x);
+  return [S.cursor, D && detailShown() ? D.id : null].find(on) ?? null;
 }
 
 // Scroll a row into view only if it's off screen (scroll-margin keeps it clear of the sticky header).

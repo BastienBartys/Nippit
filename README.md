@@ -30,7 +30,8 @@ In the library and in playlists (not while you're typing in a field). Buttons sh
 - **R**: refresh the library.
 - **Delete / Backspace**: move the selected songs (or the open song) to the trash. "Move to trash" is highlighted: **Enter** confirms, **Left / Right** switch to Cancel. In a playlist, they remove the songs from the playlist instead, and the files stay.
 - **Escape**: close a dialog, then a confirmation or highlighted button, then clear the selection, then close the song panel, one per press.
-- **Space**: play or pause. **Ctrl+F**: search. **T**: tap the tempo of the open song.
+- **Space**: play or pause. **Ctrl+F**: search (it selects what's in the box, so you can type a new search). **T**: tap the tempo of the open song.
+- In the search box, **Enter** (or **Down**) keeps the results and takes you back to the list, on the highlighted song or else the first result. **Escape** clears the search and takes you back to the full list.
 
 ## Folder layout
 
