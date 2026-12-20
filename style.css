@@ -264,7 +264,7 @@ pre.log { margin: 10px 0 0; max-height: 220px; overflow: auto; background: var(-
 .toast-act { margin-left: 14px; padding: 2px 0; border: 0; background: none; color: inherit; font: inherit; font-weight: 600; text-decoration: underline; text-underline-offset: 3px; cursor: pointer }
 .toast-act:hover { opacity: .75 }
 /* time left before an Undo message goes; pauses with the timer while the pointer is over the message */
-.toast-time { position: absolute; left: 0; right: 0; bottom: 0; height: 3px; background: currentColor; opacity: .55; transform-origin: left; animation: toast-time linear forwards }
+.toast-time { position: absolute; left: 0; right: 0; bottom: 0; height: 3px; background: var(--red); transform-origin: left; animation: toast-time linear forwards }
 .toast:hover .toast-time { animation-play-state: paused }
 @keyframes toast-time { from { transform: scaleX(1) } to { transform: scaleX(0) } }
 
