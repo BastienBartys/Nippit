@@ -3,6 +3,8 @@
 // through the Claude desktop app's `desktop` API (fs + childProcess).
 // Paths are kept with forward slashes inside the app; Windows accepts them.
 
+import { extensionFiles, hostFiles, HOST_KEYS, HOST_NAME } from './extension.js';
+
 // How many songs of a YouTube Mix to download: about what YouTube shows when you open one.
 export const MIX_SONGS = 25;
 export const AUDIO_EXT = new Set(['mp3', 'm4a', 'opus', 'ogg', 'webm', 'flac', 'wav', 'aac']);
@@ -44,7 +46,7 @@ export function createEngine(desktop) {
   const expand = (p) => slash(String(p).trim()).replace(/^~(?=\/|$)/, env.home).replace(/\/+$/, '');
 
   /** Run a program; never rejects. onLine gets each output line as it arrives. */
-  function run(cmd, args = [], { onLine, timeout = 0, onSpawn } = {}) {
+  function run(cmd, args = [], { onLine, timeout = 0, onSpawn, input } = {}) {
     return new Promise((resolve) => {
       let out = '', err = '', bufs = ['', ''], done = false, timer;
       const finish = (code, error) => {
@@ -57,6 +59,7 @@ export function createEngine(desktop) {
       let p;
       try { p = childProcess.spawn(cmd, args); } catch (e) { finish(-1, e); return; }
       onSpawn?.(p);
+      if (input != null) p.stdin.write(input).then(() => p.stdin.end()).catch(() => {});
       const feed = (chunk, isErr) => {
         if (isErr) err = (err + chunk).slice(-100000); else out = (out + chunk).slice(-4000000);
         if (!onLine) return;
@@ -629,7 +632,91 @@ export function createEngine(desktop) {
     return r.code === 0 && picked ? expand(picked) : null;
   }
 
+  // ---------- browser button (#12): the extension and its native messaging host, see extension.js
+
+  const browserDir = () => `${nippitDir()}/browser`;
+  const inboxPath = () => `${env.home}/.nippit/inbox.jsonl`;
+  const regExe = () => sysExe('reg');
+
+  /** Writes the extension and host, registers the host for Chrome, Edge and Brave, then tests it.
+   *  Resolves { dir (the folder to load in the browser), replaced (it was set up before), test }. */
+  async function browserSetup(icons) {
+    if (!win()) throw new Error('The browser button works on Windows only for now.');
+    const root = browserDir(), ext = `${root}/extension`, host = `${root}/host`;
+    const replaced = await fs.exists(`${ext}/manifest.json`).catch(() => false);
+    const files = [
+      ...Object.entries(extensionFiles(icons)).map(([k, v]) => [`${ext}/${k}`, v]),
+      ...Object.entries(hostFiles({ dir: native(host), inbox: native(inboxPath()), log: native(`${env.home}/.nippit/inbox.log`) })).map(([k, v]) => [`${host}/${k}`, v]),
+    ];
+    for (const [path, v] of files) {
+      await fs.mkdir(dirName(path), { recursive: true });
+      if (typeof v === 'string') await fs.writeFile(path, v, 'utf8'); else await fs.writeFile(path, v.base64, 'base64');
+    }
+    const manifest = native(`${host}/${HOST_NAME}.json`);
+    for (const [name, key] of Object.entries(HOST_KEYS)) {
+      const r = await run(await regExe(), ['add', key, '/ve', '/t', 'REG_SZ', '/d', manifest, '/f'], { timeout: 20000 });
+      if (r.code !== 0) throw new Error(`Windows didn't let Nippit register the button for ${name}: ${(r.stderr || r.stdout).trim() || `reg exited with ${r.code}`}.`);
+    }
+    return { dir: ext, replaced, test: await browserTest() };
+  }
+
+  /** Starts the host the way the browser does, with a test request. Resolves '' when it answers, or what went wrong. */
+  async function browserTest() {
+    const msg = JSON.stringify({ test: true }); // ASCII and under 128 bytes, so the length prefix survives as text
+    const len = msg.length;
+    const r = await run('C:/Windows/System32/WindowsPowerShell/v1.0/powershell.exe',
+      ['-NoLogo', '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', native(`${browserDir()}/host/host.ps1`)],
+      { input: String.fromCharCode(len & 255, (len >> 8) & 255, 0, 0) + msg, timeout: 30000 });
+    if (/"ok"\s*:\s*true/.test(r.stdout)) return '';
+    return (r.stderr || r.stdout || r.error?.message || `exit code ${r.code}`).trim().split(/\r?\n/)[0].slice(0, 200);
+  }
+
+  /** Unregisters the host from every browser and deletes Nippit's browser folder (files Nippit wrote itself). */
+  async function browserRemove() {
+    if (!win()) return;
+    for (const key of Object.values(HOST_KEYS)) {
+      const q = await run(await regExe(), ['query', key, '/ve'], { timeout: 20000 });
+      if (q.code !== 0) continue; // not registered for this browser
+      const r = await run(await regExe(), ['delete', key, '/f'], { timeout: 20000 });
+      if (r.code !== 0) throw new Error(`Windows didn't let Nippit remove the button's registration: ${(r.stderr || r.stdout).trim()}.`);
+    }
+    if (!(await removeDir(browserDir()))) throw new Error(`Nippit couldn't delete ${native(browserDir())}. Close the browser and try again.`);
+  }
+
+  /** { files: the extension and host are on disk, browsers: names the host is registered for }. */
+  async function browserState() {
+    if (!win()) return { files: false, browsers: [] };
+    const files = (await fs.exists(`${browserDir()}/extension/manifest.json`).catch(() => false)) && (await fs.exists(`${browserDir()}/host/host.ps1`).catch(() => false));
+    const browsers = [];
+    for (const [name, key] of Object.entries(HOST_KEYS)) {
+      const r = await run(await regExe(), ['query', key, '/ve'], { timeout: 20000 });
+      if (r.code === 0) browsers.push(name);
+    }
+    return { files, browsers, dir: `${browserDir()}/extension` };
+  }
+
+  /** Takes every request waiting in the inbox, oldest first, and empties it: [{ url, kind, title, at }].
+   *  The host may be writing at that moment; then the rename fails and the next check gets them.
+   *  A file left half-taken (Nippit closed between rename and read) is picked up first. */
+  async function takeInbox() {
+    const path = inboxPath(), dir = dirName(path);
+    if (await fs.exists(path).catch(() => false)) await fs.rename(path, `${path}.${Date.now()}.taking`).catch(() => {});
+    const names = (await fs.readdir(dir).catch(() => [])).map((e) => e.name).filter((n) => /^inbox\.jsonl\.\d+\.taking$/.test(n)).sort();
+    const out = [];
+    for (const n of names) {
+      let text;
+      try { text = await fs.readFile(`${dir}/${n}`, 'utf8'); } catch { continue; }
+      await fs.rm(`${dir}/${n}`, { force: true }).catch(() => {});
+      for (const line of text.replace(/^\uFEFF/, '').split(/\r?\n/)) {
+        if (!line.trim()) continue;
+        try { out.push(JSON.parse(line)); } catch { out.push({ bad: line.slice(0, 200) }); }
+      }
+    }
+    return out;
+  }
+
   return {
+    browserSetup, browserTest, browserRemove, browserState, takeInbox,
     env, tools, init, expand, native, run, detect, checked, ready, toolProblem, install, updateYtdlp, pickFolder, readPlaylist,
     download, probe, writeTags, trim, decodePCM, extractCover, walk, readClipboard,
     stat: (p) => fs.stat(p),

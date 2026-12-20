@@ -5,6 +5,7 @@
 import { createEngine, MIX_SONGS, AUDIO_EXT, extOf, baseName, dirName, stem, slash, safeName, cleanTitle, cleanArtist } from './engine.js';
 import { estimateTempo, waveformPeaks, suggestTrim, foldTempo } from './bpm.js';
 import { suggestTags, AI_FIELDS } from './ai.js';
+import { INBOX_URL } from './extension.js';
 
 const $ = (s, r = document) => r.querySelector(s);
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
@@ -43,6 +44,7 @@ const S = {
   toolCancel: null, // stops the running install, where it can be stopped
   toolNote: null,   // { text, error } after an install that didn't finish
   quickAddOn: false,
+  browser: { state: null, busy: '', done: null, note: null }, // the browser button (see browserCard)
   confirmTrash: false,
   ytMove: null, // the offer to move old downloads out of YouTube/ (see moveYouTube)
   confirmDelete: false,
@@ -120,6 +122,7 @@ async function start() {
   window.claude.use('sample').then((s) => { sample = s; render(); }).catch(() => {});
   checkTools().then(() => engine.tools.ytdlp && engine.updateYtdlp().then(render));
   if (S.config.quickAdd) enableQuickAdd(false);
+  if (engine.env.platform === 'win32') { refreshBrowser(); checkInbox(); setInterval(checkInbox, INBOX_MS); }
 }
 
 // ------------------------------------------------------------------ storage
@@ -582,6 +585,110 @@ async function quickAdd() {
   for (const url of links) enqueue(url);
   if (links.length) notify(links.length === 1 ? 'Added to Nippit. Downloading now.' : `Added ${links.length} links to Nippit. Downloading now.`);
   else notify(`Copy a YouTube link first, then press ${keyLabel()}.`);
+}
+
+// ---- the browser button (#12, extension.js): the extension's host leaves one line per request in
+// ~/.nippit/inbox.jsonl; Nippit takes them in order, on start and every few seconds, and queues each
+// like a pasted link. Requests made while Nippit was closed wait there.
+const INBOX_MS = 3000;
+let inboxBusy = false;
+async function checkInbox() {
+  if (inboxBusy || !S.config.musicDir) return;
+  inboxBusy = true;
+  try {
+    const items = await engine.takeInbox();
+    const added = [];
+    for (const it of items) {
+      const url = String(it?.url || '');
+      if (!INBOX_URL.test(url) || !isYouTube(url)) { console.warn('Nippit ignored a browser request that isn’t a YouTube song or playlist:', it); continue; }
+      if (enqueue(url, { whole: it.kind === 'playlist' })) added.push(String(it.title || '').trim());
+    }
+    if (added.length) {
+      S.config.browserLast = Date.now();
+      saveConfig();
+      const text = added.length > 1 ? `Added ${added.length} songs from your browser. Downloading now.`
+        : added[0] ? `Added “${added[0]}” from your browser. Downloading now.` : 'Added a song from your browser. Downloading now.';
+      if (document.hasFocus()) toast(text); else notify(text);
+    }
+  } catch (e) { console.warn('Nippit couldn’t read the browser inbox:', e); }
+  inboxBusy = false;
+}
+
+async function refreshBrowser() {
+  S.browser.state = await engine.browserState().catch(() => null);
+  render();
+}
+
+async function browserSetup() {
+  S.browser.busy = 'setup';
+  S.browser.note = null;
+  render();
+  try {
+    const icons = Object.fromEntries([16, 32, 48, 128].map((n) => [n, drawIcon(n).split(',')[1]]));
+    const r = await engine.browserSetup(icons);
+    S.browser.done = r;
+    if (r.test) S.browser.note = { error: true, text: `The button is set up, but its link to Nippit didn’t answer a test: ${r.test}` };
+  } catch (e) {
+    S.browser.note = { error: true, text: e.message };
+  }
+  S.browser.busy = '';
+  await refreshBrowser();
+}
+
+async function browserRemove() {
+  S.browser.busy = 'remove';
+  S.browser.note = null;
+  S.browser.done = null;
+  render();
+  try {
+    await engine.browserRemove();
+    S.browser.note = { text: 'Nippit removed the button’s files and its link to your browsers. To remove the button from the browser too, press Remove on Add to Nippit in chrome://extensions or edge://extensions.' };
+  } catch (e) {
+    S.browser.note = { error: true, text: e.message };
+  }
+  S.browser.busy = '';
+  await refreshBrowser();
+}
+
+// "2 min ago"
+function ago(ms) {
+  const m = Math.round((Date.now() - ms) / 60000);
+  if (m < 1) return 'just now';
+  if (m < 60) return `${m} min ago`;
+  const h = Math.round(m / 60);
+  if (h < 24) return `${h} h ago`;
+  const d = Math.round(h / 24);
+  return d === 1 ? 'yesterday' : `${d} days ago`;
+}
+
+function browserCard() {
+  const head = '<h3>Browser button</h3>';
+  if (engine.env.platform !== 'win32') return `<div class="card set">${head}<p>The Add to Nippit button for YouTube works on Windows only for now.</p></div>`;
+  const b = S.browser, st = b.state;
+  const set = !!(st?.files && st.browsers.length);
+  const status = !st ? 'Checking…'
+    : set ? `<span class="ok">Connected</span> · ${S.config.browserLast ? `last request ${ago(S.config.browserLast)}` : 'no request yet'}`
+    : st.files ? '<span class="err">Not connected</span> · set it up again' : 'Not set up';
+  const dir = st?.dir || b.done?.dir || '';
+  const steps = b.done && !b.done.test ? (b.done.replaced
+    ? `<p class="tool-note" role="status">Nippit replaced the button’s files. In <b>chrome://extensions</b> (or <b>edge://extensions</b>), press the reload arrow on Add to Nippit, then reload your YouTube tabs. If you haven’t loaded it in this browser yet:</p>`
+    : '<p class="tool-note" role="status">Nippit wrote the button’s files. Now add it to your browser:</p>') + `
+    <ol class="steps">
+      <li>Open <b>chrome://extensions</b> in Chrome or Brave, or <b>edge://extensions</b> in Edge.</li>
+      <li>Turn on <b>Developer mode</b>.</li>
+      <li>Press <b>Load unpacked</b> and choose this folder: <span class="path">${esc(shown(dir))}</span></li>
+    </ol>` : '';
+  return `<div class="card set">${head}
+    <p>Adds an <b>Add to Nippit</b> button to YouTube and YouTube Music in Chrome, Edge or Brave. One click queues the song or playlist here. If Nippit is closed, it downloads the next time you open it.</p>
+    <p class="browser-status" role="status">${status}</p>
+    ${steps}
+    ${b.note ? `<p class="tool-note ${b.note.error ? 'err' : ''}" role="alert">${esc(b.note.text)}</p>` : ''}
+    <div class="line">
+      <button class="btn ${set ? '' : 'primary'}" data-act="browser-setup" ${b.busy ? 'disabled' : ''}>${b.busy === 'setup' ? 'Setting up…' : st?.files ? 'Set up again' : 'Set up'}</button>
+      ${dir && st?.files ? `<button class="btn" data-act="browser-copy">Copy folder path</button><button class="btn ghost" data-act="browser-folder">Show folder</button>` : ''}
+      ${st?.files || st?.browsers.length ? `<button class="btn ghost" data-act="browser-remove" ${b.busy ? 'disabled' : ''}>${b.busy === 'remove' ? 'Removing…' : 'Remove'}</button>` : ''}
+    </div>
+  </div>`;
 }
 
 function notify(body) {
@@ -1301,6 +1408,7 @@ function renderSettings() {
           ? `<span class="ok">On</span><button class="btn ghost" data-act="quick-off">Turn off</button>`
           : `<button class="btn" data-act="quick-on">Turn on ${keyLabel()}</button>`}</div>
       </div>
+      ${browserCard()}
       <div class="card set">
         <h3>Tempo</h3>
         <p>Beat trackers often read a song at half or double its tempo, and a 70 BPM song walks at the same pace as a 140 BPM one. With this on, both sort together, marked ½×.</p>
@@ -1617,6 +1725,10 @@ function onClick(e) {
     case 'tools-update': return updateTools();
     case 'tools-check': return checkTools();
     case 'quick-on': return enableQuickAdd(true);
+    case 'browser-setup': return browserSetup();
+    case 'browser-remove': return browserRemove();
+    case 'browser-folder': return engine.openPath(S.browser.state?.dir || '').catch((err) => toast(err.message));
+    case 'browser-copy': return navigator.clipboard.writeText(shown(S.browser.state?.dir || '')).then(() => toast('Folder path copied. Paste it in the Load unpacked window.'), (err) => toast(`Couldn’t copy: ${err.message}`));
     case 'quick-off': return disableQuickAdd();
     case 'dir-save': return changeFolder();
     case 'dir-pick': return pickFolder(S.config.musicDir, (p) => { S.dirDraft = p; changeFolder(); });
@@ -2243,10 +2355,12 @@ async function pool(items, size, fn) {
   await Promise.all(Array.from({ length: Math.min(size, items.length) }, async () => { while (i < items.length) await fn(items[i++]); }));
 }
 
-function drawIcon() {
+// The app's icon, also the browser button's (16 to 128 px): drawn on a 256 grid and scaled.
+function drawIcon(size = 256) {
   const c = document.createElement('canvas');
-  c.width = c.height = 256;
+  c.width = c.height = size;
   const g = c.getContext('2d');
+  g.scale(size / 256, size / 256);
   g.fillStyle = '#121212';
   g.beginPath(); g.roundRect(8, 8, 240, 240, 56); g.fill();
   g.strokeStyle = '#f2f1ed'; g.lineWidth = 13; g.lineJoin = 'round'; g.lineCap = 'round';

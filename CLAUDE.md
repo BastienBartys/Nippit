@@ -24,6 +24,7 @@ Read this file before working on an issue. The README is for people; this file i
 | `src/engine.js` | Everything that touches the computer: running programs, tool detection and install, yt-dlp downloads, ffprobe reads, ffmpeg tag writes, trims, PCM decoding, cover extraction, folder walk, clipboard, folder chooser |
 | `src/bpm.js` | Pure functions on mono PCM: `estimateTempo`, `foldTempo`, `waveformPeaks`, `suggestTrim`. No I/O |
 | `src/ai.js` | The tagging prompt, batching (20 per call), parsing, genre list |
+| `src/extension.js` | The browser button (#12): `extensionFiles()` (MV3 extension; content script and service worker are plain functions serialized with `toString`, so they can't use module scope) and `hostFiles()` (native messaging host: `host.cmd` → `host.ps1`). Nothing in it runs inside Nippit |
 
 ## Architecture in `main.js`
 
@@ -46,12 +47,19 @@ Read this file before working on an issue. The README is for people; this file i
   .nippit/originals/        untrimmed backups (elsewhere/... for tracks outside the music folder)
   .nippit/trash/<stamp>/<n>/<name>   trashed songs held for undo (S.undo); they go to the Recycle Bin after
                             10 minutes, at the next trash or playlist removal, on a folder change, or on start
-~/.nippit/config.json       { musicDir, downloadDir, format, wholePlaylist, fold, quickAdd, detailWidth, aiRename, aiOk }
+~/.nippit/config.json       { musicDir, downloadDir, format, wholePlaylist, fold, quickAdd, detailWidth, aiRename, aiOk, browserLast }
                             aiOk = a Claude call has succeeded once, so a held F can start tagging.
+                            browserLast = time of the last browser-button request (Settings shows "last request 2 min ago").
                             downloadDir "" = the music folder. Before #5 it meant <music folder>/YouTube; on start, if
                             YouTube/ still holds audio, the library offers to move it (checkYouTubeFolder, moveYouTube)
 %LOCALAPPDATA%/Nippit/bin   Windows: yt-dlp.exe, ffmpeg.exe, ffprobe.exe installed by Nippit
 %LOCALAPPDATA%/Nippit/download   Windows: install scratch space, emptied before and after each install
+%LOCALAPPDATA%/Nippit/browser    Windows: extension/ (loaded unpacked in the browser) and host/ (native messaging host),
+                            written by Settings → Browser button; the host is registered under HKCU\Software\{Google\Chrome,
+                            Microsoft\Edge,BraveSoftware\Brave-Browser}\NativeMessagingHosts\com.nippit.inbox
+~/.nippit/inbox.jsonl       one JSON line { url, kind: 'video'|'playlist', title, at } per browser request; main.js
+                            checkInbox() renames it to inbox.jsonl.<ms>.taking, reads, deletes (every 3 s and on start)
+~/.nippit/inbox.log         links the host refused
 ```
 
 - **Track id**: the path relative to the music folder, or the absolute path when the file is in a downloads folder outside it. Always go through `abs(id)`, `idFor(path)` and `isAbs(id)`; never build paths by hand. Playlists reference ids, so a rename must go through `renameTrack()`.
@@ -107,4 +115,5 @@ Pushing to GitHub does **not** update the app. The app is the published artifact
 ## Known gaps (not yet issues)
 
 - Downloaded files arrive named after the channel ("SMTOWN - …", "HYBE LABELS - …") with noise like "M⧸V" or "｜ League of Legends". Files are renamed to "Artist - Title" when you tag with AI (#8), save in the panel with "Rename file", or use **More → Rename files** on a selection (#9), all through `targetId()` and `renameFile()`; downloads themselves still keep yt-dlp's name.
+- **Browser button:** the extension's id (`ipbjbdocjfanbipddebkihldlnnggold`) comes from the public `key` in its manifest; the host's `allowed_origins` names it, so never change `EXT_KEY` without `EXT_ID`. The host and Nippit both check links against `INBOX_URL`. YouTube's markup changes: when `PLACES` stops matching, the button floats bottom-left instead. Test it in real Chrome with the DevTools protocol (`--remote-debugging-port`, `--enable-unsafe-extension-debugging`, then `Extensions.loadUnpacked`; branded Chrome ignores `--load-extension`), and set the `SOCS=CAI` cookie to skip YouTube's consent page.
 - Nippit depends on the Claude desktop app being installed and signed in. A standalone build (Electron or Tauri) would mostly mean swapping what `engine.js` talks to.

@@ -202,6 +202,9 @@ pre.log { margin: 10px 0 0; max-height: 220px; overflow: auto; background: var(-
 .set .tool-note { color: var(--ink) }
 .set .tool-note.err { color: var(--red) }
 .ok { color: light-dark(#1d7a46, #4cc387) }
+.set .steps { margin: 0 0 12px; padding-left: 20px; max-width: 62ch; line-height: 1.6 }
+.set .path { font: 12.5px/1.5 ui-monospace, Menlo, Consolas, monospace; overflow-wrap: anywhere; background: var(--panel); border-radius: 4px; padding: 1px 5px }
+.set .browser-status { color: var(--ink) }
 .kbd { border: 1px solid var(--line-2); border-bottom-width: 2px; border-radius: 5px; padding: 1px 6px; font-size: 13px; white-space: nowrap }
 
 /* detail */
