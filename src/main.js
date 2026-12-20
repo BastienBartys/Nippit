@@ -1314,11 +1314,11 @@ function renderSettings() {
 }
 
 // ---- opening and closing the panel: its grid column (or, overlaid, the panel itself) slides over
-// about 160 ms (style.css, .detail-anim). Closing keeps the last content, inert, until it has slid out.
+// about 150 ms (style.css, .detail-anim). Closing keeps the last content, inert, until it has slid out.
 // Opening again mid-motion just flips the class, so the CSS transition reverses from where it is.
 // A list longer than LOCK_ROWS doesn't follow the panel frame by frame (one layout of 2,000 rows takes
 // ~100 ms): it keeps its closed-panel width while the panel slides over it, and settles once at the end.
-const PANEL_MS = 160, LOCK_ROWS = 150;
+const PANEL_MS = 150, LOCK_ROWS = 150;
 let panelOpen = false, panelTimer = 0;
 
 function slidePanel(open) {

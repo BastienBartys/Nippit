@@ -78,7 +78,7 @@ input[type=checkbox] { accent-color: var(--red); width: 15px; height: 15px; marg
 }
 .app.has-detail { grid-template-columns: 212px minmax(0, 1fr) var(--detail-eff) }
 /* only while the panel opens or closes (slidePanel in main.js): dragging its edge or resizing the window stays instant */
-.app.detail-anim { transition: grid-template-columns .16s ease-in-out }
+.app.detail-anim { transition: grid-template-columns .15s cubic-bezier(.76, 0, .24, 1) }
 .app.detail-anim .detail-edge { display: none !important }
 /* a long list (main.js, LOCK_ROWS) keeps its closed-panel width during the motion: laying out 2,000 rows
    takes ~100 ms, far too long for each frame, so the panel slides over it and the list settles once at the end */
@@ -282,7 +282,7 @@ pre.log { margin: 10px 0 0; max-height: 220px; overflow: auto; background: var(-
   .detail { position: fixed; right: 0; top: 56px; bottom: 0; width: min(380px, 92vw); z-index: 20; box-shadow: var(--shadow) }
   /* overlaid: the panel slides over the list, which doesn't move */
   .app:not(.has-detail) .detail { transform: translateX(calc(100% + 24px)) }
-  .app.detail-anim .detail { transition: transform .16s ease-in-out }
+  .app.detail-anim .detail { transition: transform .15s cubic-bezier(.76, 0, .24, 1) }
   .app.has-detail .detail-edge { display: none }
 }
 @media (max-width: 760px) {
