@@ -1313,13 +1313,44 @@ function renderSettings() {
     </div></div>`;
 }
 
+// ---- opening and closing the panel: its grid column (or, overlaid, the panel itself) slides over
+// about 200 ms (style.css, .detail-anim). Closing keeps the last content, inert, until it has slid out.
+// Opening again mid-motion just flips the class, so the CSS transition reverses from where it is.
+// A list longer than LOCK_ROWS doesn't follow the panel frame by frame (one layout of 2,000 rows takes
+// ~100 ms): it keeps its closed-panel width while the panel slides over it, and settles once at the end.
+const PANEL_MS = 200, LOCK_ROWS = 150;
+let panelOpen = false, panelTimer = 0;
+
+function slidePanel(open) {
+  const app = $('#app'), box = $('#detail');
+  panelOpen = open;
+  clearTimeout(panelTimer);
+  const instant = matchMedia('(prefers-reduced-motion: reduce)').matches;
+  if (!instant && !app.classList.contains('detail-anim')) {
+    if (S.visible.length > LOCK_ROWS && matchMedia('(min-width: 1181px)').matches) {
+      const w = $('#main').getBoundingClientRect().width + (open ? 0 : box.getBoundingClientRect().width);
+      app.style.setProperty('--list-lock', `${w}px`);
+      app.classList.add('list-lock');
+    }
+    app.classList.add('detail-anim');
+    if (open && box.hidden) { box.hidden = false; void getComputedStyle(box).transform; } // start from the closed state
+  }
+  box.hidden = false;
+  box.inert = !open;
+  app.classList.toggle('has-detail', open);
+  const done = () => {
+    app.classList.remove('detail-anim', 'list-lock');
+    if (!panelOpen) { box.hidden = true; box.innerHTML = ''; box.inert = false; }
+  };
+  if (instant) done(); else panelTimer = setTimeout(done, PANEL_MS + 60);
+}
+
 function renderDetail() {
   const box = $('#detail');
   const t = detailShown() && S.tracks.get(D.id);
-  $('#app').classList.toggle('has-detail', !!t);
-  if (!t) { box.hidden = true; box.innerHTML = ''; return; }
+  if (!t) { if (panelOpen) slidePanel(false); return; }
+  if (!panelOpen) slidePanel(true);
   if (box.querySelector('#wave')?.dataset.drag) return; // don't redraw mid-drag
-  box.hidden = false;
   const dr = D.draft;
   const measuring = S.analyzing.has(t.id) || t.bpmForce;
   const bpmSource = { measured: `Measured from the audio${t.bpmConf != null ? ` · ${Math.round(t.bpmConf * 100)}% sure` : ''}`, tag: 'From the file’s tags', manual: 'Set by you', tap: 'Tapped by you' }[t.bpmSource] || '';

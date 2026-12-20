@@ -71,11 +71,19 @@ input[type=checkbox] { accent-color: var(--red); width: 15px; height: 15px; marg
 
 /* shell */
 .app {
-  display: grid; grid-template-columns: 212px minmax(0, 1fr); grid-template-rows: 56px minmax(0, 1fr); height: 100vh; position: relative;
+  /* three columns even when the panel is closed (0px), so opening and closing can be animated */
+  display: grid; grid-template-columns: 212px minmax(0, 1fr) 0px; grid-template-rows: 56px minmax(0, 1fr); height: 100vh; position: relative; overflow: hidden;
   /* the panel's width: what you dragged it to, at least 320px, and never leaving the library under 420px */
   --detail-eff: clamp(320px, var(--detail-w, 372px), calc(100vw - 212px - 420px));
 }
 .app.has-detail { grid-template-columns: 212px minmax(0, 1fr) var(--detail-eff) }
+/* only while the panel opens or closes (slidePanel in main.js): dragging its edge or resizing the window stays instant */
+.app.detail-anim { transition: grid-template-columns .2s ease-out }
+.app.detail-anim .detail-edge { display: none !important }
+/* a long list (main.js, LOCK_ROWS) keeps its closed-panel width during the motion: laying out 2,000 rows
+   takes ~100 ms, far too long for each frame, so the panel slides over it and the list settles once at the end */
+.app.list-lock .main { width: var(--list-lock) }
+.app.list-lock .detail { position: relative; z-index: 2 }
 .detail-edge { display: none; position: absolute; top: 56px; bottom: 0; right: calc(var(--detail-eff) - 4px); width: 8px; z-index: 5; cursor: ew-resize; touch-action: none }
 .app.has-detail .detail-edge { display: block }
 .detail-edge::after { content: ""; position: absolute; top: 0; bottom: 0; left: 3px; width: 2px; background: transparent; transition: background .15s }
@@ -197,7 +205,8 @@ pre.log { margin: 10px 0 0; max-height: 220px; overflow: auto; background: var(-
 .kbd { border: 1px solid var(--line-2); border-bottom-width: 2px; border-radius: 5px; padding: 1px 6px; font-size: 13px; white-space: nowrap }
 
 /* detail */
-.detail { border-left: 1px solid var(--line); overflow: auto; background: var(--bg); display: flex; flex-direction: column }
+.detail { border-left: 1px solid var(--line); overflow: auto; background: var(--bg); display: flex; flex-direction: column; grid-column: 3; grid-row: 2; width: var(--detail-eff) }
+/* the panel keeps its full width while its column grows or shrinks, so it slides in from the right without reflowing */
 .d-sec { padding: 18px 20px; border-bottom: 1px solid var(--line) }
 .d-head { display: grid; grid-template-columns: 88px minmax(0, 1fr) auto; gap: 14px; align-items: start }
 .cover { width: 88px; height: 88px; border-radius: 6px; background: var(--panel); object-fit: cover; display: grid; place-items: center; color: var(--mute); font: 400 40px/1 var(--serif); overflow: hidden }
@@ -269,12 +278,15 @@ pre.log { margin: 10px 0 0; max-height: 220px; overflow: auto; background: var(-
 @keyframes toast-time { from { transform: scaleX(1) } to { transform: scaleX(0) } }
 
 @media (max-width: 1180px) {
-  .app.has-detail { grid-template-columns: 212px minmax(0, 1fr) }
+  .app, .app.has-detail { grid-template-columns: 212px minmax(0, 1fr) 0px }
   .detail { position: fixed; right: 0; top: 56px; bottom: 0; width: min(380px, 92vw); z-index: 20; box-shadow: var(--shadow) }
+  /* overlaid: the panel slides over the list, which doesn't move */
+  .app:not(.has-detail) .detail { transform: translateX(calc(100% + 24px)) }
+  .app.detail-anim .detail { transition: transform .2s ease-out }
   .app.has-detail .detail-edge { display: none }
 }
 @media (max-width: 760px) {
-  .app, .app.has-detail { grid-template-columns: minmax(0, 1fr) }
+  .app, .app.has-detail { grid-template-columns: minmax(0, 1fr) 0px }
   .side { display: none }
   .brand { width: auto }
   .grab .check { display: none }
@@ -282,4 +294,4 @@ pre.log { margin: 10px 0 0; max-height: 220px; overflow: auto; background: var(-
 @media (prefers-reduced-motion: reduce) { .status .dot, .meter.indef i { animation: none } .meter i, .detail-edge::after { transition: none } }
 .spin { animation: spin 0.9s linear infinite }
 @keyframes spin { to { transform: rotate(360deg) } }
-@media (prefers-reduced-motion: reduce) { .spin { animation: none } .btn.hold { box-shadow: none } }
+@media (prefers-reduced-motion: reduce) { .spin { animation: none } .btn.hold { box-shadow: none } .app.detail-anim, .app.detail-anim .detail { transition: none } }
