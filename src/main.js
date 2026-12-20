@@ -1478,8 +1478,8 @@ function renderRenameReview(box, m) {
 // ------------------------------------------------------------------ events
 
 function bindUI() {
-  $('#toast').addEventListener('pointerenter', () => clearTimeout(toastTimer));
-  $('#toast').addEventListener('pointerleave', hideToastLater);
+  $('#toast').addEventListener('pointerenter', () => { clearTimeout(toastTimer); toastLeft = Math.max(0, toastEnd - Date.now()); });
+  $('#toast').addEventListener('pointerleave', () => { if (!$('#toast').hidden) hideToastLater(toastLeft); });
   $('#grab').addEventListener('submit', (e) => {
     e.preventDefault();
     if (enqueueAll($('#url').value, { format: $('#fmt').value, whole: $('#whole').checked })) $('#url').value = '';
@@ -2172,9 +2172,10 @@ async function changeFolder() {
 
 // ------------------------------------------------------------------ small helpers
 
-// A message at the bottom. With undo, it has an Undo button and stays 10 seconds instead of about 4;
-// it never hides while the pointer is over it (bindUI).
-let toastTimer, toastMs = 3800;
+// A message at the bottom. With undo, it has an Undo button and stays 10 seconds instead of about 4,
+// with a line along its bottom edge that runs out with the time left. It never hides while the pointer
+// is over it (bindUI): the timer and the line both pause, and carry on from there when it leaves.
+let toastTimer, toastEnd = 0, toastLeft = 0, toastMs = 3800;
 function toast(text, { undo = false } = {}) {
   const el = $('#toast');
   el.textContent = text;
@@ -2182,15 +2183,19 @@ function toast(text, { undo = false } = {}) {
     const b = document.createElement('button');
     Object.assign(b, { className: 'toast-act', textContent: 'Undo', title: 'Undo (Ctrl+Z)' });
     b.dataset.act = 'undo';
-    el.append(b);
+    const time = document.createElement('span');
+    time.className = 'toast-time';
+    time.style.animationDuration = '10000ms';
+    el.append(b, time);
   }
   el.hidden = false;
   toastMs = undo ? 10000 : 3800;
-  hideToastLater();
+  hideToastLater(toastMs);
 }
-function hideToastLater() {
+function hideToastLater(ms) {
   clearTimeout(toastTimer);
-  toastTimer = setTimeout(() => { $('#toast').hidden = true; }, toastMs);
+  toastEnd = Date.now() + ms;
+  toastTimer = setTimeout(() => { $('#toast').hidden = true; }, ms);
 }
 
 function cssColor(name) {
