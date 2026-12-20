@@ -29,6 +29,7 @@ const S = {
   sort: { key: 'added', dir: -1 },
   selected: new Set(),
   more: false,         // the selection bar's More menu is open
+  undo: null,          // the last trash or playlist removal, until it can't be undone (see holdUndo)
   selByView: {},       // each list view's selection and anchor, kept while you're elsewhere
   lastClicked: null,   // anchor for Shift-click and Shift + arrows
   cursor: null,        // moving end of a Shift + arrows range
@@ -112,6 +113,7 @@ async function start() {
   await engine.init();
   await loadConfig();
   await loadLibrary();
+  binLeftovers();
   checkYouTubeFolder();
   bindUI();
   render();
@@ -1476,6 +1478,8 @@ function renderRenameReview(box, m) {
 // ------------------------------------------------------------------ events
 
 function bindUI() {
+  $('#toast').addEventListener('pointerenter', () => clearTimeout(toastTimer));
+  $('#toast').addEventListener('pointerleave', hideToastLater);
   $('#grab').addEventListener('submit', (e) => {
     e.preventDefault();
     if (enqueueAll($('#url').value, { format: $('#fmt').value, whole: $('#whole').checked })) $('#url').value = '';
@@ -1562,6 +1566,7 @@ function onClick(e) {
     case 'trash-ask': S.confirmTrash = true; render(); return $('#act-trash-yes')?.focus();
     case 'trash-no': S.confirmTrash = false; return render();
     case 'trash-yes': return trashSelected();
+    case 'undo': return undo();
     case 'pl-new': { const p = newPlaylist(); switchView(`pl:${p.id}`); render(); $('#pl-name')?.select(); return; }
     case 'pl-remove': return removeFromPlaylist([...S.selected]);
     case 'pl-pick': return pickPlaylist();
@@ -1707,6 +1712,7 @@ function onKey(e) {
   if (e.key === ' ' && (shown || S.playing) && !barEl) { e.preventDefault(); togglePlay(S.playing || D.id); }
   if (ctrl && e.key.toLowerCase() === 'f') { e.preventDefault(); $('#search')?.focus(); $('#search')?.select(); }
   if (!ctrl && e.key.toLowerCase() === 't' && shown) tap();
+  if (ctrl && !e.shiftKey && !e.altKey && e.key.toLowerCase() === 'z' && !S.modal) { e.preventDefault(); if (!e.repeat) undo(); return; }
   if (!list) return;
   if (e.key === 'ArrowDown' || e.key === 'ArrowUp') { e.preventDefault(); barEl?.blur(); return arrow(e.key === 'ArrowDown' ? 1 : -1, e.shiftKey); }
   if (e.key === 'ArrowRight' || e.key === 'ArrowLeft') return barStep(e.key === 'ArrowRight' ? 1 : -1, barEl, e);
@@ -1910,27 +1916,143 @@ function removeFromPlaylist(ids) {
   if (!p || !ids.length) return;
   const wasOpen = D && ids.includes(D.id);
   anchorAfter(ids);
+  const places = placesOf(ids, [p]);
   p.items = p.items.filter((x) => !ids.includes(x));
   S.selected.clear();
   persist();
+  holdUndo({ kind: 'playlist', view: S.view, ids, places });
+  toast(`Removed ${plural(ids.length, 'song')} from ${p.name}.`, { undo: true });
   if (wasOpen && S.lastClicked) openDetail(S.lastClicked); else render();
+}
+
+// ---- undo for "Move to trash" and for removing songs from a playlist (one step, the latest).
+// Trashed files first wait in .nippit/trash/<stamp>/<n>/<name> in the music folder: the desktop API
+// can send a file to the Recycle Bin but not bring it back. Undo moves them back and restores their
+// index entries and playlist places. They go to the Recycle Bin (engine.trash) after UNDO_MS, at the
+// next trash or playlist removal, when the music folder changes, or the next time Nippit starts.
+// S.undo = { kind: 'trash'|'playlist', view, ids, places: [{ pid, id, i }], hold?, items?: [{ id, track, held }] }
+
+const UNDO_MS = 10 * 60 * 1000;
+let undoTimer;
+
+/** Every playlist place of these songs, so undo can put them back at the same positions. */
+function placesOf(ids, lists = S.playlists) {
+  const set = new Set(ids), out = [];
+  for (const p of lists) p.items.forEach((id, i) => { if (set.has(id)) out.push({ pid: p.id, id, i }); });
+  return out;
+}
+
+function holdUndo(u) {
+  finishUndo();
+  S.undo = u;
+  clearTimeout(undoTimer);
+  undoTimer = setTimeout(finishUndo, UNDO_MS);
+}
+
+/** Ends the pending undo: held files go to the Recycle Bin. */
+async function finishUndo() {
+  const u = S.undo;
+  S.undo = null;
+  clearTimeout(undoTimer);
+  if (u?.hold) await binHeld(u.hold);
+}
+
+/** Sends every file in a hold folder to the Recycle Bin, then removes the folders, which are empty by then. */
+async function binHeld(dir) {
+  for (const e of await fs().readdir(dir).catch(() => [])) {
+    const p = `${dir}/${e.name}`;
+    if (e.isDirectory) await binHeld(p);
+    else await engine.trash(p).catch((err) => toast(`Couldn’t move ${e.name} to the trash: ${err.message}`));
+  }
+  await fs().rmdir(dir).catch(() => {}); // rmdir only ever removes an empty folder
+}
+
+/** On start: files still held from the last session (the window closed before the undo ended). */
+async function binLeftovers() {
+  const dir = metaPath('trash');
+  if (await fs().exists(dir).catch(() => false)) await binHeld(dir);
 }
 
 async function trashSelected() {
   const ids = trashTargets();
   if (!ids.length) return;
+  await finishUndo();
   const wasOpen = D && ids.includes(D.id);
   anchorAfter(ids);
-  let n = 0;
-  for (const id of ids) {
-    try { unloadAudio(id); await engine.trash(abs(id)); forgetTrack(id); n++; }
-    catch (e) { toast(`Couldn’t move ${baseName(id)}: ${e.message}`); }
-  }
   S.confirmTrash = false;
-  persist();
-  toast(`Moved ${plural(n, 'file')} to the trash`);
+  while (S.scanning) await new Promise((r) => setTimeout(r, 200)); // a scan mid-move would forget or re-add songs
+  S.scanning = true;
+  const hold = metaPath(`trash/${Date.now()}`);
+  const places = placesOf(ids), items = [];
+  const binned = [];
+  for (const [n, id] of ids.entries()) {
+    const track = structuredClone(S.tracks.get(id));
+    const held = `${hold}/${n}/${baseName(id)}`;
+    try {
+      unloadAudio(id);
+      try {
+        await fs().mkdir(`${hold}/${n}`, { recursive: true });
+        await fs().rename(abs(id), held);
+        items.push({ id, track, held });
+      } catch (e) {
+        // can't be held (another drive, say): straight to the Recycle Bin, without undo
+        await engine.trash(abs(id));
+        binned.push(`${baseName(id)} (${e.message})`);
+      }
+      forgetTrack(id);
+    } catch (e) { toast(`Couldn’t move ${baseName(id)}: ${e.message}`); }
+  }
+  S.scanning = false;
+  await saveIndexNow().catch(() => persist());
+  const n = items.length + binned.length;
+  if (items.length) {
+    holdUndo({ kind: 'trash', view: S.view, ids: items.map((x) => x.id), places: places.filter((x) => items.some((y) => y.id === x.id)), hold, items });
+    toast(`Moved ${plural(n, 'song')} to the trash.${binned.length ? ` Nippit couldn’t keep ${binned.join(', ')} for undo, so ${binned.length === 1 ? 'it' : 'they'} went straight to the Recycle Bin.` : ''}`, { undo: true });
+  } else {
+    if (await fs().exists(hold).catch(() => false)) binHeld(hold);
+    if (n) toast(`Moved ${plural(n, 'song')} to the Recycle Bin.`);
+  }
   // If the open song went, the panel moves on to the next one, so the arrows carry on from there.
   if (wasOpen && S.tracks.has(S.lastClicked)) openDetail(S.lastClicked); else render();
+}
+
+/** Ctrl+Z or the toast's Undo: brings back the songs of the last trash or playlist removal. */
+async function undo() {
+  const u = S.undo;
+  if (!u) return toast('Nothing to undo.');
+  S.undo = null;
+  clearTimeout(undoTimer);
+  const back = [], failed = [];
+  if (u.kind === 'trash') {
+    while (S.scanning) await new Promise((r) => setTimeout(r, 200));
+    S.scanning = true;
+    for (const x of u.items) {
+      try {
+        if (await fs().exists(abs(x.id))) throw new Error('a file with that name is there now');
+        await fs().mkdir(dirName(abs(x.id)), { recursive: true }).catch(() => {});
+        await fs().rename(x.held, abs(x.id));
+        S.tracks.set(x.id, x.track);
+        back.push(x.id);
+      } catch (e) { failed.push(`${baseName(x.id)} (${e.message})`); }
+    }
+    S.scanning = false;
+    binHeld(u.hold); // what couldn't go back goes to the Recycle Bin, so it's never lost
+  } else back.push(...u.ids.filter((id) => S.tracks.has(id)));
+  // Playlist places go back in ascending order, so each lands where it was.
+  const ok = new Set(back);
+  for (const pl of u.places.filter((x) => ok.has(x.id)).sort((a, b) => a.i - b.i)) {
+    const p = S.playlists.find((x) => x.id === pl.pid);
+    if (p && !p.items.includes(pl.id)) p.items.splice(Math.min(pl.i, p.items.length), 0, pl.id);
+  }
+  await saveIndexNow().catch(() => persist());
+  if (S.view !== u.view && (u.view === 'library' || S.playlists.some((p) => `pl:${p.id}` === u.view))) switchView(u.view);
+  S.selected = new Set(back);
+  S.confirmTrash = false;
+  render();
+  const first = S.visible.find((id) => ok.has(id));
+  if (first != null) { S.lastClicked = S.cursor = first; render(); reveal(first); }
+  const what = u.kind === 'trash' ? `Brought back ${plural(back.length, 'song')}.` : `Put ${plural(back.length, 'song')} back in the playlist.`;
+  toast(failed.length ? `${back.length ? `${what} ` : ''}Couldn’t bring back ${failed.join(', ')}. ${failed.length === 1 ? 'It is' : 'They are'} in the Recycle Bin.` : what);
 }
 
 async function pickFolder(start, then) {
@@ -2034,6 +2156,7 @@ async function changeFolder() {
   if (!dir) return;
   try {
     await fs().mkdir(`${dir}/.nippit`, { recursive: true });
+    await finishUndo(); // held files live in the old folder's .nippit/trash
     S.config.musicDir = dir;
     S.dirDraft = null;
     await saveConfig();
@@ -2049,13 +2172,25 @@ async function changeFolder() {
 
 // ------------------------------------------------------------------ small helpers
 
-let toastTimer;
-function toast(text) {
+// A message at the bottom. With undo, it has an Undo button and stays 10 seconds instead of about 4;
+// it never hides while the pointer is over it (bindUI).
+let toastTimer, toastMs = 3800;
+function toast(text, { undo = false } = {}) {
   const el = $('#toast');
   el.textContent = text;
+  if (undo) {
+    const b = document.createElement('button');
+    Object.assign(b, { className: 'toast-act', textContent: 'Undo', title: 'Undo (Ctrl+Z)' });
+    b.dataset.act = 'undo';
+    el.append(b);
+  }
   el.hidden = false;
+  toastMs = undo ? 10000 : 3800;
+  hideToastLater();
+}
+function hideToastLater() {
   clearTimeout(toastTimer);
-  toastTimer = setTimeout(() => { el.hidden = true; }, 3800);
+  toastTimer = setTimeout(() => { $('#toast').hidden = true; }, toastMs);
 }
 
 function cssColor(name) {

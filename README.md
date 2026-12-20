@@ -13,6 +13,7 @@ Nippit is a Claude artifact you install as a desktop app from the Claude desktop
 - **Tempo**: BPM is measured from the audio for every song. You can halve, double, tap it in, or measure again. Half and double time can sort together (70 next to 140), marked ½×.
 - **Song panel**: click a song to open its panel on the right, and click it again to close it. Drag its left edge to make it wider or narrower (double-click the edge to reset); Nippit remembers the width. It steps aside in Settings and comes back as you left it.
 - **Trim**: a waveform with draggable start and end. "Find the music" skips silence and noise at both ends. Cuts without fades copy the audio untouched; fades re-encode at high quality. The original is kept until you remove it.
+- **Undo**: after you move songs to the trash or remove them from a playlist, the message at the bottom has an **Undo** button, and **Ctrl+Z** does the same for 10 minutes. The songs come back as they were: same files and names, same tags and tempo, same place in every playlist, and selected again. Only the latest trash or removal can be undone; the next one, closing Nippit, or 10 minutes sends the trashed files on to the Recycle Bin. Until then they wait in `.nippit/trash` in your music folder.
 - **Tags**: edit title, artist, album, year, genre, style and mood, and optionally rename the file to "Artist - Title". "Tag with AI" sends song names and existing tags (never audio) to Claude and shows every change for review before writing; it also renames each file to "Artist - Title" from the new tags (shown in the review, and you can turn it off). To rename files whose tags are already right, select them and choose **More → Rename files**: you see every new name first, and only the file names change. Renaming never overwrites a file, and playlists, tempos and backups follow.
 - **Playlists**: what you see is the order. Name a new playlist and press Enter to get back to the list. Sort by any column, or "Order by tempo", then export an `.m3u8` that any player opens.
 
@@ -29,6 +30,7 @@ In the library and in playlists (not while you're typing in a field). Buttons sh
 - **P**: add the selection (or the open song) to a playlist.
 - **R**: refresh the library.
 - **Delete / Backspace**: move the selected songs (or the open song) to the trash. "Move to trash" is highlighted: **Enter** confirms, **Left / Right** switch to Cancel. In a playlist, they remove the songs from the playlist instead, and the files stay.
+- **Ctrl+Z**: undo the last trash or removal from a playlist.
 - **Escape**: close a dialog, then a confirmation or highlighted button, then clear the selection, then close the song panel, one per press.
 - **Space**: play or pause. **Ctrl+F**: search (it selects what's in the box, so you can type a new search). **T**: tap the tempo of the open song.
 - In the search box, **Enter** (or **Down**) keeps the results and takes you back to the list, on the highlighted song or else the first result. **Escape** clears the search and takes you back to the full list.
@@ -40,7 +42,7 @@ In the library and in playlists (not while you're typing in a field). Buttons sh
   *.m4a …       downloads land here (or in a separate folder you choose in Settings)
   Imported/     files you dropped in
   Playlists/    exported .m3u8 files
-  .nippit/      library.json, playlists.json, originals/ (untrimmed backups)
+  .nippit/      library.json, playlists.json, originals/ (untrimmed backups), trash/ (songs you can still undo)
 ```
 
 The index is plain JSON inside your music folder, so it moves with your music. Settings live in `~/.nippit/config.json`. On Windows, the yt-dlp and ffmpeg that Nippit installs itself live in `%LOCALAPPDATA%\Nippit\bin`.

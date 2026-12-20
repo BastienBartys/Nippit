@@ -44,6 +44,8 @@ Read this file before working on an issue. The README is for people; this file i
   .nippit/library.json      track index { version: 1, tracks: [...] }
   .nippit/playlists.json    { version: 1, playlists: [{ id, name, items: [trackId] }] }
   .nippit/originals/        untrimmed backups (elsewhere/... for tracks outside the music folder)
+  .nippit/trash/<stamp>/<n>/<name>   trashed songs held for undo (S.undo); they go to the Recycle Bin after
+                            10 minutes, at the next trash or playlist removal, on a folder change, or on start
 ~/.nippit/config.json       { musicDir, downloadDir, format, wholePlaylist, fold, quickAdd, detailWidth, aiRename, aiOk }
                             aiOk = a Claude call has succeeded once, so a held F can start tagging.
                             downloadDir "" = the music folder. Before #5 it meant <music folder>/YouTube; on start, if
@@ -67,7 +69,7 @@ Read this file before working on an issue. The README is for people; this file i
 - **Platform constraints:** `alert`, `confirm` and `prompt` don't work; build any confirmation into the page (see `confirmTrash`). `navigator.clipboard.readText()` is refused; `engine.readClipboard()` asks the OS instead. Network requests from the page are blocked, except scripts and stylesheets from the CDNs the artifact platform allows; downloads go through yt-dlp or a spawned program. Anything that asks for a permission (`permissions.request`, the first `sample` call, `globalShortcut.register`) must come from a click.
 - `desktop.window.setOptions()` must be called with exactly the same options on every load, or the window reloads in a loop.
 - Processes end when the Nippit window closes or reloads.
-- **Deleting the owner's files:** use `engine.trash()` (Recycle Bin), never `fs.rm`, and show an in-page confirmation first unless the button's label already says what it deletes.
+- **Deleting the owner's files:** use `engine.trash()` (Recycle Bin), never `fs.rm`, and show an in-page confirmation first unless the button's label already says what it deletes. Move to trash first holds the files in `.nippit/trash` so Undo (Ctrl+Z, `undo()`) can put them back; `binHeld()` sends them on to the Recycle Bin and removes the empty folders with `fs.rmdir` only. `toast(text, { undo: true })` shows the Undo button.
 
 ## Design and copy
 

@@ -261,6 +261,8 @@ pre.log { margin: 10px 0 0; max-height: 220px; overflow: auto; background: var(-
 .problems { margin: 6px 0 0; padding-left: 18px; font-size: 13px; overflow-wrap: anywhere }
 .problems li { margin: 2px 0 }
 .toast { position: fixed; left: 50%; bottom: 22px; transform: translateX(-50%); z-index: 50; background: var(--ink); color: var(--bg); padding: 10px 16px; border-radius: 10px; box-shadow: var(--shadow); font-size: 14px; max-width: min(560px, 90vw) }
+.toast-act { margin-left: 14px; padding: 2px 0; border: 0; background: none; color: inherit; font: inherit; font-weight: 600; text-decoration: underline; text-underline-offset: 3px; cursor: pointer }
+.toast-act:hover { opacity: .75 }
 
 @media (max-width: 1180px) {
   .app.has-detail { grid-template-columns: 212px minmax(0, 1fr) }
