@@ -47,7 +47,7 @@ function contentScript() {
   // found, the button floats in a corner instead, so it's never missing.
   const PLACES = {
     video: ['ytd-watch-metadata #top-level-buttons-computed', 'ytd-watch-metadata #actions #menu', '#top-level-buttons-computed'],
-    playlist: ['yt-page-header-view-model yt-flexible-actions-view-model', 'ytd-playlist-header-renderer .metadata-buttons-wrapper', 'ytd-playlist-header-renderer #top-level-buttons-computed'],
+    playlist: ['yt-page-header-view-model .ytFlexibleActionsViewModelActionRow', 'yt-page-header-view-model yt-flexible-actions-view-model', 'ytd-playlist-header-renderer .metadata-buttons-wrapper', 'ytd-playlist-header-renderer #top-level-buttons-computed'],
     music: ['ytmusic-player-bar .middle-controls-buttons', 'ytmusic-player-bar #right-content'],
   };
   // YouTube keeps earlier pages' elements around, hidden: only a visible one counts.
@@ -59,26 +59,63 @@ function contentScript() {
 
   let state = 'idle', last = { url: '', at: 0 }, waitingSince = 0, resetTimer = 0;
 
+  // The button is a round icon like YouTube's own; its words live in a YouTube-style tooltip.
+  const ICONS = {
+    idle: 'M2 12.5h5.5l2-4.5 3 9 2.5-6.5 1.5 2H22',
+    sending: 'M2 12.5h5.5l2-4.5 3 9 2.5-6.5 1.5 2H22',
+    added: 'M5 12.5l4.5 4.5L19 7.5',
+  };
+  const WORDS = { idle: LABEL, sending: 'Sending…', added: 'Added to Nippit' };
+  let look = 'idle';
+
   function button() {
     let b = document.getElementById(ID);
     if (b) return b;
     b = document.createElement('button');
     b.id = ID;
     b.type = 'button';
-    b.title = 'Download this with Nippit';
     const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
-    svg.setAttribute('viewBox', '0 0 120 40');
+    svg.setAttribute('viewBox', '0 0 24 24');
     svg.setAttribute('aria-hidden', 'true');
-    const path = document.createElementNS('http://www.w3.org/2000/svg', 'path');
-    path.setAttribute('d', 'M4 24h32l7-15 9 27 8-21 5 9h51');
-    svg.append(path);
-    const span = document.createElement('span');
-    span.textContent = LABEL;
-    b.append(svg, span);
+    svg.append(document.createElementNS('http://www.w3.org/2000/svg', 'path'));
+    b.append(svg);
     b.addEventListener('click', (e) => { e.preventDefault(); e.stopPropagation(); add(); });
+    b.addEventListener('mouseenter', () => tip(true));
+    b.addEventListener('mouseleave', () => tip(false));
+    b.addEventListener('focus', () => { if (b.matches(':focus-visible')) tip(true); });
+    b.addEventListener('blur', () => tip(false));
+    paint(b);
     return b;
   }
-  const setLabel = (text) => { const s = document.querySelector(`#${ID} span`); if (s) s.textContent = text; };
+  function paint(b = document.getElementById(ID)) {
+    if (!b) return;
+    b.dataset.look = look;
+    b.setAttribute('aria-label', WORDS[look]);
+    b.querySelector('path').setAttribute('d', ICONS[look]);
+    const t = document.querySelector('.nippit-tip');
+    if (t) { t.textContent = WORDS[look]; tipPlace(t, b); }
+  }
+  const setLook = (name) => { look = name; paint(); };
+
+  // Same look and timing as YouTube's tooltip: 16 px under the button, centred, a 150 ms fade.
+  function tip(on) {
+    document.querySelector('.nippit-tip')?.remove();
+    const b = document.getElementById(ID);
+    if (!on || !shown(b)) return;
+    const t = document.createElement('div');
+    t.className = 'nippit-tip';
+    t.setAttribute('aria-hidden', 'true');
+    t.textContent = WORDS[look];
+    document.body.append(t);
+    tipPlace(t, b);
+  }
+  function tipPlace(t, b) {
+    const r = b.getBoundingClientRect();
+    const below = r.bottom + 16 + t.offsetHeight <= innerHeight - 8;
+    t.style.top = `${below ? r.bottom + 16 : r.top - 16 - t.offsetHeight}px`;
+    t.style.left = `${Math.max(8, Math.min(innerWidth - t.offsetWidth - 8, r.left + r.width / 2 - t.offsetWidth / 2))}px`;
+  }
+  window.addEventListener('scroll', () => tip(false), { passive: true }); // the page's own scroll, not inner lists
 
   function floatBox() {
     let f = document.querySelector('.nippit-float');
@@ -90,7 +127,7 @@ function contentScript() {
   function ensure() {
     const t = target();
     const old = document.getElementById(ID);
-    if (!t) { old?.remove(); document.querySelector('.nippit-float')?.remove(); waitingSince = 0; return; }
+    if (!t) { old?.remove(); document.querySelector('.nippit-float')?.remove(); tip(false); waitingSince = 0; return; }
     let where = place(t.kind);
     if (!where) {
       // the actions row usually renders a moment after the page: wait before floating
@@ -107,7 +144,7 @@ function contentScript() {
     if (b.parentElement !== where) where.append(b);
     if (b.dataset.url !== t.url) {
       b.dataset.url = t.url;
-      if (state !== 'sending') { clearTimeout(resetTimer); setLabel(LABEL); }
+      if (state !== 'sending') { clearTimeout(resetTimer); setLook('idle'); }
     }
   }
   let pending = 0;
@@ -147,18 +184,18 @@ function contentScript() {
     if (t.url === last.url && Date.now() - last.at < 5000) { if (!visible) bubble('Added to Nippit'); return; }
     state = 'sending';
     clearTimeout(resetTimer);
-    setLabel('Sending…');
+    setLook('sending');
     let res;
     try { res = await chrome.runtime.sendMessage({ type: 'nippit-send', url: t.url, kind: t.kind, title: pageTitle() }); }
     catch (e) { res = { ok: false, error: String(e?.message || e) }; }
     state = 'idle';
     if (res?.ok) {
       last = { url: t.url, at: Date.now() };
-      setLabel('Added to Nippit');
+      setLook('added');
       if (!visible) bubble('Added to Nippit');
-      resetTimer = setTimeout(() => setLabel(LABEL), 5000);
+      resetTimer = setTimeout(() => setLook('idle'), 5000);
     } else {
-      setLabel(LABEL);
+      setLook('idle');
       bubble(explain(res));
     }
   }
@@ -203,24 +240,29 @@ function serviceWorker(HOST) {
 // ---------------------------------------------------------------- styles (YouTube marks its dark theme with <html dark>)
 
 const CSS = `
-.nippit-btn { display: inline-flex; align-items: center; gap: 6px; flex: none; height: 36px; margin: 0 0 0 8px; padding: 0 16px 0 12px;
-  border: 0; border-radius: 18px; background: rgba(0,0,0,.05); color: #0f0f0f;
-  font: 500 14px/36px "Roboto", "Arial", sans-serif; white-space: nowrap; cursor: pointer; vertical-align: middle }
+.nippit-btn { display: inline-flex; align-items: center; justify-content: center; flex: none; box-sizing: border-box;
+  width: 40px; height: 40px; margin: 0 0 0 8px; padding: 0; border: 0; border-radius: 20px;
+  background: rgba(0,0,0,.05); color: #0f0f0f; cursor: pointer; vertical-align: middle }
 .nippit-btn:hover { background: rgba(0,0,0,.1) }
 html[dark] .nippit-btn { background: rgba(255,255,255,.1); color: #f1f1f1 }
 html[dark] .nippit-btn:hover { background: rgba(255,255,255,.2) }
 .nippit-btn:focus-visible { outline: 2px solid #065fd4; outline-offset: 2px }
 html[dark] .nippit-btn:focus-visible { outline-color: #3ea6ff }
-.nippit-btn svg { width: 27px; height: 18px; flex: none }
-.nippit-btn path { fill: none; stroke: currentColor; stroke-width: 6; stroke-linejoin: round; stroke-linecap: round }
-.nippit-btn.nippit-music, .nippit-btn.nippit-overlay { background: rgba(255,255,255,.1); color: #fff }
-.nippit-btn.nippit-music:hover, .nippit-btn.nippit-overlay:hover { background: rgba(255,255,255,.2) }
-.nippit-music { height: 32px; line-height: 32px; margin: 0 8px; font-size: 13px }
-.nippit-overlay { align-self: flex-start; margin: 8px 0 0 }
+.nippit-btn svg { width: 24px; height: 24px; flex: none; pointer-events: none }
+.nippit-btn path { fill: none; stroke: currentColor; stroke-width: 2; stroke-linejoin: round; stroke-linecap: round }
+.nippit-btn[data-look="sending"] svg { animation: nippit-wait .9s ease-in-out infinite alternate }
+@keyframes nippit-wait { to { opacity: .35 } }
+.nippit-btn.nippit-overlay { background: rgba(255,255,255,.1); color: #fff }
+.nippit-btn.nippit-overlay:hover { background: rgba(255,255,255,.2) }
+.nippit-btn.nippit-music { margin: 0; background: transparent; color: #f1f1f1 }
+.nippit-btn.nippit-music:hover { background: rgba(255,255,255,.1) }
 .nippit-float { position: fixed; left: 16px; bottom: 16px; z-index: 2100 }
 .nippit-float-music { bottom: 88px }
 .nippit-float .nippit-btn { margin: 0; box-shadow: 0 2px 8px rgba(0,0,0,.25); background: #fff }
 html[dark] .nippit-float .nippit-btn, .nippit-float .nippit-btn.nippit-music { background: #272727 }
+.nippit-tip { position: fixed; z-index: 2300; padding: 8px; border-radius: 4px; background: #606060; color: #fff; opacity: .9;
+  font: 400 12px/18px "Roboto", "Arial", sans-serif; white-space: nowrap; pointer-events: none; animation: nippit-tip-in .15s ease-in }
+@keyframes nippit-tip-in { from { opacity: 0 } }
 .nippit-bubble { position: fixed; z-index: 2200; max-width: 320px; padding: 10px 14px; border-radius: 8px; cursor: pointer;
   background: #0f0f0f; color: #fff; font: 400 13px/1.45 "Roboto", "Arial", sans-serif; box-shadow: 0 4px 16px rgba(0,0,0,.3) }
 html[dark] .nippit-bubble { background: #f1f1f1; color: #0f0f0f }
