@@ -1321,7 +1321,7 @@ function renderDownloads() {
       ${l?.mix ? `<p class="muted small job-note">YouTube Mixes never end, so Nippit takes the first ${MIX_SONGS} songs.</p>` : ''}
       ${j.error ? `<p class="err small job-note">${esc(j.error)}</p>` : ''}
       <div class="row-act">
-        ${running ? `<button class="btn" data-act="job-cancel" data-job="${j.id}">Cancel</button>` : ''}
+        ${running || j.status === 'queued' ? `<button class="btn" data-act="job-cancel" data-job="${j.id}">Cancel</button>` : ''}
         ${['failed', 'cancelled', 'partial'].includes(j.status) ? `<button class="btn" data-act="job-retry" data-job="${j.id}">Try again</button>` : ''}
         <button class="btn ghost" data-act="job-log" data-job="${j.id}">${j.showLog ? 'Hide log' : 'Show log'}</button>
       </div>
@@ -1716,7 +1716,10 @@ function onClick(e) {
     case 'pl-delete': S.confirmDelete = true; return render();
     case 'pl-delete-no': S.confirmDelete = false; return render();
     case 'pl-delete-yes': S.playlists = S.playlists.filter((p) => p !== currentPlaylist()); switchView('library'); persist(); return render();
-    case 'job-cancel': job?.cancel?.(); return;
+    case 'job-cancel':
+      // a queued job hasn't started: it just never will (runJobs only takes 'queued' ones)
+      if (job?.status === 'queued') { job.status = 'cancelled'; return render(); }
+      job?.cancel?.(); return;
     case 'job-retry': if (job) enqueue(job.url, { format: job.format, whole: job.whole }); return;
     case 'job-log': if (job) job.showLog = !job.showLog; return render();
     case 'jobs-clear': S.jobs = S.jobs.filter((j) => ['queued', 'downloading'].includes(j.status)); return render();
