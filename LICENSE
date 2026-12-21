@@ -1,0 +1,19 @@
+Copyright (c) 2026 Bastien Bartys. All rights reserved.
+
+Nippit is a personal project. Its source code is published so people can
+read it. It is not open source.
+
+You may view the code and the files in this repository on GitHub, and fork it
+on GitHub as GitHub's Terms of Service allow for public repositories. You may
+not copy, modify, distribute, sublicense or use this code, in whole or in part,
+in any other project or product without written permission from the copyright
+holder.
+
+Nippit runs programs it does not include, such as yt-dlp, ffmpeg and ffprobe.
+Each is covered by its own license.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHOR BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY ARISING FROM, OUT OF
+OR IN CONNECTION WITH THE SOFTWARE OR ITS USE.

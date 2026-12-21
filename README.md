@@ -6,6 +6,8 @@ Nippit is a Claude artifact you install as a desktop app from the Claude desktop
 
 **App:** https://claude.ai/artifact/Qi8hpZEU5fzVnQRjNU4z24
 
+This is a personal project with one user. Issues and pull requests from others aren't accepted.
+
 ## What it does
 
 - **Download**: paste a YouTube link (a song or a whole playlist), drag one onto the window, or copy a link anywhere and press `Alt+Shift+Y`. To get several at once, paste a list of links separated by commas, spaces or line breaks: each one becomes its own download, in order, and repeats are dropped. M4A keeps YouTube's original audio without re-encoding; Opus is smaller; MP3 plays everywhere. Cover art is cropped square, and "Artist - Title" video names become real tags. With **Whole playlist** on, Nippit first reads the playlist's name and size and shows them on the job ("Workout · 42 songs", "3 of 42"). YouTube Mixes (the endless "Mix - …" playlists YouTube generates) have no fixed size, so Nippit takes their first 25 songs and stops. Albums, your own playlists and YouTube Music playlists download in full.
@@ -70,3 +72,7 @@ The artifact declares two capabilities: `desktop` (files, processes, global shor
   - **macOS:** `brew`.
 - BPM and mood are written into MP3, FLAC and Opus tags. M4A has no standard place for them that ffmpeg can write, so for M4A files they live in Nippit's index.
 - Downloading from YouTube goes against YouTube's terms of service. This is a personal tool for your own listening.
+
+## License
+
+All rights reserved. You can read the code here, but you may not reuse, change or redistribute it. See [LICENSE](LICENSE).

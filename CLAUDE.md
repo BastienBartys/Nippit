@@ -92,6 +92,8 @@ Read this file before working on an issue. The README is for people; this file i
 - Use `gh api` (REST) for issues and comments; GitHub's GraphQL API, which `gh issue …` uses, is blocked in these sessions.
 - Commit straight to `main`; no branches. Put `Closes #N` in the commit message. One issue per commit where practical. End commit messages with the attribution lines the session asks for.
 - Update `README.md` when a change is visible to the owner, and this file when a rule or a structure changes.
+- **License:** all rights reserved (`LICENSE`, #22). Don't paste third-party code into the repo. If a small piece is truly needed, take it only from a permissive license (MIT, BSD, Apache-2.0, ISC) and keep its copyright notice in a comment above it. Programs Nippit runs or downloads at runtime (yt-dlp, ffmpeg, Deno…) and CDN scripts aren't part of the repo and don't count.
+- **Repo settings (#22):** `main` is protected against force pushes and deletion only, so direct commits still work; never force-push. Wiki and Discussions are off. Pull requests are limited to collaborators (`pull_request_creation_policy`). Issues and comments are limited to collaborators by interaction limits, which GitHub caps at 6 months: they expire on 2027-06-21. Renew with `gh api -X PUT repos/BastienBartys/Nippit/interaction-limits -f limit=collaborators_only -f expiry=six_months`. Forking can't be turned off on a personal account's public repo.
 
 ## Checking your work
 
