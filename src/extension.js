@@ -21,7 +21,7 @@ export const EXT_ID = 'ipbjbdocjfanbipddebkihldlnnggold';
 
 // The links the host accepts, and Nippit accepts again when it reads the inbox.
 /** How long a click waits in the extension before it reaches Nippit: a second click in that time cancels it (#27). */
-const WAIT_MS = 5000;
+const WAIT_MS = 3000;
 
 export const INBOX_URL = /^https:\/\/www\.youtube\.com\/(watch\?v=[\w-]{6,}|playlist\?list=[\w-]+)$/;
 
@@ -35,7 +35,6 @@ function contentScript(WAIT) {
   const NO_ANSWER = 'Nippit’s browser link didn’t answer. Open Nippit → Settings → Browser button and set it up again.';
   const RELOAD = 'The Nippit extension was updated. Reload this page to use its button again.';
   const NOTHING = 'Open a YouTube video or playlist, then try again.';
-  const TOO_LATE = 'Too late to cancel here: it’s already in Nippit. Cancel it in Nippit’s Downloads.';
 
   // What this page adds: one song on a watch page (even inside a playlist or Mix), or a whole playlist.
   function target() {
@@ -174,14 +173,14 @@ function contentScript(WAIT) {
   let pending = 0;
   function schedule() { if (!pending) pending = setTimeout(() => { pending = 0; ensure(); }, 250); }
 
-  // A note by the button, or in a corner when the button isn't on screen. onClick: what a click on it does.
-  function bubble(text, { onClick, ms = 7000 } = {}) {
+  // A note by the button, or in a corner when the button isn't on screen.
+  function bubble(text) {
     document.querySelector('.nippit-bubble')?.remove();
     const el = document.createElement('div');
     el.className = 'nippit-bubble';
     el.setAttribute('role', 'status');
     el.textContent = text;
-    el.addEventListener('click', () => { el.remove(); onClick?.(); });
+    el.addEventListener('click', () => el.remove());
     document.body.append(el);
     const b = document.getElementById(ID);
     const r = inView(b) ? b.getBoundingClientRect() : null;
@@ -189,8 +188,7 @@ function contentScript(WAIT) {
       el.style.top = `${r.bottom + 8}px`;
       el.style.left = `${Math.max(8, Math.min(innerWidth - el.offsetWidth - 8, r.left))}px`;
     } else { el.style.top = '72px'; el.style.right = '16px'; }
-    setTimeout(() => el.remove(), ms);
-    return el;
+    setTimeout(() => el.remove(), 7000);
   }
 
   function explain(res) {
@@ -202,40 +200,28 @@ function contentScript(WAIT) {
   }
 
   // A click waits WAIT ms in the extension's background before it reaches Nippit: a second click
-  // (on the button, the toolbar icon or its shortcut) in that time takes it back.
+  // (on the button, the toolbar icon or its shortcut) in that time takes it back. After that the
+  // button rests (sending, then 'added' for COOLDOWN): a late click meant to cancel does nothing.
+  const COOLDOWN = 3000;
   async function add() {
     const t = target();
     if (!t) return bubble(NOTHING);
     const now = jobs.get(t.url);
     if (now === 'waiting') return cancel(t.url);
-    const visible = inView(document.getElementById(ID));
-    if (now === 'sending') return;
-    if (now === 'added') { if (!visible) bubble('Added to Nippit'); return; } // already on its way
+    if (now === 'sending' || now === 'added') return;
     mark(t.url, 'waiting');
-    if (!visible) bubble(`Adding this to Nippit in ${WAIT / 1000} seconds. Click here to cancel.`, { onClick: () => cancel(t.url), ms: WAIT });
     const sent = setTimeout(() => { if (jobs.get(t.url) === 'waiting') mark(t.url, 'sending'); }, WAIT);
     let res;
     try { res = await chrome.runtime.sendMessage({ type: 'nippit-send', url: t.url, kind: t.kind, title: pageTitle() }); }
     catch (e) { res = { ok: false, error: String(e?.message || e) }; }
     clearTimeout(sent);
-    if (res?.cancelled) {
-      mark(t.url, 'cancelled', 2500);
-      if (!visible) bubble('Cancelled. Nothing was sent to Nippit.');
-    } else if (res?.ok) {
-      mark(t.url, 'added', 5000);
-      if (!visible) bubble('Added to Nippit');
-    } else {
-      mark(t.url, null);
-      bubble(explain(res));
-    }
+    if (res?.cancelled) mark(t.url, 'cancelled', 2500);
+    else if (res?.ok) mark(t.url, 'added', COOLDOWN);
+    else { mark(t.url, null); bubble(explain(res)); }
   }
 
-  async function cancel(url) {
-    let res;
-    try { res = await chrome.runtime.sendMessage({ type: 'nippit-cancel', url }); } catch { res = null; }
-    // add() hears about a cancel from its own answer; this only reports one that came too late
-    if (!res?.ok) bubble(TOO_LATE);
-  }
+  // add() hears about the cancel from its own answer; one that comes too late changes nothing
+  const cancel = (url) => chrome.runtime.sendMessage({ type: 'nippit-cancel', url }).catch(() => {});
 
   // the toolbar icon: add whatever this page offers, the same way as the button
   try {
@@ -315,11 +301,12 @@ html[dark] .nippit-btn:hover { background: rgba(255,255,255,.2) }
 html[dark] .nippit-btn:focus-visible { outline-color: #3ea6ff }
 .nippit-btn svg { width: 24px; height: 24px; flex: none; pointer-events: none }
 .nippit-btn path { fill: none; stroke: currentColor; stroke-width: 2; stroke-linejoin: round; stroke-linecap: round }
+.nippit-btn[data-look="sending"], .nippit-btn[data-look="added"] { cursor: default }
 .nippit-btn[data-look="sending"] svg { animation: nippit-wait .9s ease-in-out infinite alternate }
 .nippit-btn .nippit-ring { display: none; position: absolute; inset: 0; width: 100%; height: 100%; transform: rotate(-90deg) }
 .nippit-ring circle { fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-dasharray: 100; stroke-dashoffset: 100 }
 .nippit-btn[data-look="waiting"] .nippit-ring { display: block }
-.nippit-btn[data-look="waiting"] .nippit-ring circle { animation: nippit-count ${WAIT_MS / 1000}s linear forwards }
+.nippit-btn[data-look="waiting"] .nippit-ring circle { animation: nippit-count ${WAIT_MS / 1000}s cubic-bezier(.16, 1, .3, 1) forwards }
 @keyframes nippit-count { to { stroke-dashoffset: 0 } }
 @keyframes nippit-wait { to { opacity: .35 } }
 .nippit-btn.nippit-overlay { background: rgba(255,255,255,.1); color: #fff }
