@@ -242,7 +242,17 @@ function serviceWorker(HOST) {
 const CSS = `
 .nippit-btn { display: inline-flex; align-items: center; justify-content: center; flex: none; box-sizing: border-box;
   width: 40px; height: 40px; margin: 0 0 0 8px; padding: 0; border: 0; border-radius: 20px;
-  background: rgba(0,0,0,.05); color: #0f0f0f; cursor: pointer; vertical-align: middle }
+  background: rgba(0,0,0,.05); color: #0f0f0f; cursor: pointer; vertical-align: middle;
+  position: relative; overflow: hidden; --nippit-rim: rgba(0,0,0,.05); --nippit-wash: rgba(255,255,255,.2) }
+/* YouTube's "rim light": a hairline lit from the top, and a soft glow over the top half */
+.nippit-btn::before { content: ""; position: absolute; inset: 0; border-radius: inherit; padding: .5px; pointer-events: none;
+  background: linear-gradient(var(--nippit-rim), transparent 75%);
+  mask: linear-gradient(#fff 0 0) content-box exclude, linear-gradient(#fff 0 0) }
+.nippit-btn::after { content: ""; position: absolute; left: 0; bottom: 50%; width: 100%; height: 100%; border-radius: inherit;
+  background: var(--nippit-wash); filter: blur(10px); pointer-events: none }
+html[dark] .nippit-btn { --nippit-rim: rgba(255,255,255,.1); --nippit-wash: rgba(255,255,255,.05) }
+/* the playlist header and Music's player bar draw their buttons without it */
+.nippit-btn.nippit-overlay::before, .nippit-btn.nippit-overlay::after, .nippit-btn.nippit-music::before, .nippit-btn.nippit-music::after { content: none }
 .nippit-btn:hover { background: rgba(0,0,0,.1) }
 html[dark] .nippit-btn { background: rgba(255,255,255,.1); color: #f1f1f1 }
 html[dark] .nippit-btn:hover { background: rgba(255,255,255,.2) }
