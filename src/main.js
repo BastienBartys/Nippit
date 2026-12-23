@@ -401,6 +401,18 @@ function ytLinks(text) {
   return { links, other: parts.length - parts.filter(isYouTube).length };
 }
 
+// The top box does two jobs: a link (or anything that starts like one) downloads, anything else searches.
+const looksLink = (v) => /^\s*(https?:\/\/|www\.)/i.test(v) || ytLinks(v).links.length > 0;
+// Reads the top box into S.query. Search text filters the open list, and from Downloads or Settings
+// it opens the library so the results show. A link never filters.
+function syncBox() {
+  const v = $('#url').value, link = looksLink(v);
+  $('#grab').classList.toggle('link', link);
+  S.query = link ? '' : v;
+  if (S.query.trim() && (S.view === 'downloads' || S.view === 'settings')) switchView('library');
+}
+function clearBox() { $('#url').value = ''; syncBox(); }
+
 // Queues each link as its own download. Returns how many were queued.
 function enqueueAll(text, opts = {}) {
   const { links, other } = ytLinks(text);
@@ -1259,7 +1271,6 @@ function renderTracks(pl) {
   return `
     <div class="bar">
       ${title}
-      <input id="search" class="search" type="search" placeholder="Search, or a tempo like 120-130" value="${esc(S.query)}" aria-label="Search">
       <button class="btn" data-act="rescan" ${S.scanning ? 'disabled' : ''} title="Look for new, changed or removed songs in your folders"><svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true" class="${S.scanning ? 'spin' : ''}"><path d="M13.5 8a5.5 5.5 0 1 1-1.6-3.9M13.5 2.5v3h-3" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>${S.scanning ? 'Refreshing…' : 'Refresh'}${kbd('R')}</button>
       <div class="actions">${actions}</div>
     </div>
@@ -1621,7 +1632,7 @@ function bindUI() {
   $('#toast').addEventListener('pointerleave', () => { if (!$('#toast').hidden) hideToastLater(toastLeft); });
   $('#grab').addEventListener('submit', (e) => {
     e.preventDefault();
-    if (enqueueAll($('#url').value, { format: $('#fmt').value, whole: $('#whole').checked })) $('#url').value = '';
+    if (enqueueAll($('#url').value, { format: $('#fmt').value, whole: $('#whole').checked })) { clearBox(); render(); }
   });
   // A one-line box drops line breaks, which would glue a pasted list of links together: keep them apart.
   $('#url').addEventListener('paste', (e) => {
@@ -1673,7 +1684,11 @@ function onClick(e) {
   const el = e.target.closest('[data-act],[data-view],[data-sort],tr[data-id]');
   if (S.more && !e.target.closest('#act-more')) { S.more = false; if (!el) return render(); }
   if (!el) return;
-  if (el.dataset.view) { switchView(el.dataset.view); S.query = ''; return render(); }
+  if (el.dataset.view) {
+    switchView(el.dataset.view);
+    if (!looksLink($('#url').value)) clearBox(); // search text clears; a link waiting to download stays
+    return render();
+  }
   if (el.dataset.sort) return sortBy(el.dataset.sort);
   const act = el.dataset.act;
   const row = el.closest('tr[data-id]');
@@ -1774,7 +1789,7 @@ function onChange(e) {
 
 function onInput(e) {
   const el = e.target;
-  if (el.id === 'search') { S.query = el.value; return render(); }
+  if (el.id === 'url') { syncBox(); return render(); }
   if (el.id === 'pl-name') { const p = currentPlaylist(); if (p) { p.name = el.value; persist(); $('#side').innerHTML = renderSide(); } return; }
   if (el.dataset.field && D) { D.draft[el.dataset.field] = el.value; return; }
   if (el.id === 'set-dir') { S.dirDraft = el.value; const b = $('[data-act="dir-save"]'); if (b) b.disabled = !el.value.trim(); }
@@ -1809,20 +1824,21 @@ function onKey(e) {
     el.blur();
     return render();
   }
-  // In the search box, Enter (or Down) keeps the results and hands the keyboard to the list, on the
-  // current row or else the first result; Escape clears the search and leaves the box in one press.
-  if (document.activeElement?.id === 'search') {
+  // In the top box, Enter on a link downloads it (the form's submit). On search text, Enter (or Down)
+  // keeps the results and hands the keyboard to the list, on the current row or else the first result.
+  // Escape clears the box first, then leaves it.
+  if (document.activeElement?.id === 'url') {
     const el = document.activeElement;
     if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'f') { e.preventDefault(); return el.select(); }
     if (e.key === 'Escape') {
       e.preventDefault();
-      S.query = el.value = '';
+      if (el.value) { clearBox(); return render(); }
       el.blur();
-      return render();
+      return;
     }
-    if ((e.key === 'Enter' || e.key === 'ArrowDown') && !e.ctrlKey && !e.metaKey && !e.altKey && !e.shiftKey) {
+    if ((e.key === 'Enter' || e.key === 'ArrowDown') && !looksLink(el.value) && !e.ctrlKey && !e.metaKey && !e.altKey && !e.shiftKey) {
       e.preventDefault();
-      S.query = el.value;
+      syncBox();
       el.blur();
       render();
       if (currentRow() == null && S.visible.length) { S.lastClicked = S.cursor = S.visible[0]; render(); }
@@ -1856,7 +1872,7 @@ function onKey(e) {
   if (typing) return;
   const ctrl = e.metaKey || e.ctrlKey;
   if (e.key === ' ' && (shown || S.playing) && !barEl) { e.preventDefault(); togglePlay(S.playing || D.id); }
-  if (ctrl && e.key.toLowerCase() === 'f') { e.preventDefault(); $('#search')?.focus(); $('#search')?.select(); }
+  if (ctrl && e.key.toLowerCase() === 'f') { e.preventDefault(); $('#url').focus(); $('#url').select(); }
   if (!ctrl && e.key.toLowerCase() === 't' && shown) tap();
   if (ctrl && !e.shiftKey && !e.altKey && e.key.toLowerCase() === 'z' && !S.modal) { e.preventDefault(); if (!e.repeat) undo(); return; }
   if (!list) return;
