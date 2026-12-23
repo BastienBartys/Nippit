@@ -60,9 +60,39 @@ Answer with only a JSON array, one object per track, with the keys: i, artist, t
   return results;
 }
 
-function parseArray(text) {
+// Claude sometimes adds a note after the array ("[Note: ...]") or sends a corrected
+// array after a first one, so taking everything from the first "[" to the last "]"
+// breaks. Find every complete top-level array (brackets inside strings don't count)
+// and keep the last one that parses as a list of objects.
+export function parseArray(text) {
   const s = String(text || '').replace(/```(?:json)?/g, '');
-  const a = s.indexOf('['), b = s.lastIndexOf(']');
-  if (a < 0 || b <= a) throw new Error('Claude answered in an unexpected format. Try again.');
-  return JSON.parse(s.slice(a, b + 1));
+  let found = null;
+  for (let a = s.indexOf('['); a >= 0; a = s.indexOf('[', a + 1)) {
+    const b = closing(s, a);
+    if (b < 0) continue;
+    try {
+      const v = JSON.parse(s.slice(a, b + 1));
+      if (Array.isArray(v) && v.length && v.every((o) => o && typeof o === 'object' && !Array.isArray(o))) {
+        found = v;
+        a = b; // skip the arrays nested inside this one
+      }
+    } catch {}
+  }
+  if (!found) throw new Error('Claude answered in an unexpected format. Try again.');
+  return found;
+}
+
+/** Index of the "]" that closes the "[" at `a`, or -1. */
+function closing(s, a) {
+  let depth = 0, str = false;
+  for (let k = a; k < s.length; k++) {
+    const c = s[k];
+    if (str) {
+      if (c === '\\') k++;
+      else if (c === '"') str = false;
+    } else if (c === '"') str = true;
+    else if (c === '[' || c === '{') depth++;
+    else if (c === ']' || c === '}') { if (--depth === 0) return c === ']' ? k : -1; }
+  }
+  return -1;
 }
